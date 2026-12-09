@@ -1,0 +1,19 @@
+﻿
+Mode   Length Name                                 
+----   ------ ----                                 
+-a----      0 .inspect.txt                         
+-a----  66888 database.md                          
+-a----  23337 desain.md                            
+-a----  14358 PRD-2-portal-customer-bki-komersil.md
+
+
+
+git : fatal: not a git repository (or any of the parent directories): .git
+At line:1 char:158
++ ... -Width 200; git -C 'd:\6. Project Cuan\BKI Komersil\Portal Perusahaan ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (fatal: not a gi...ectories): .git:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+v24.15.0
+11.12.1
