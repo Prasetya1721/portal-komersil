@@ -12,7 +12,8 @@ const NAV = [
   { href: "/dokumen", label: "Dokumen", icon: "▧" },
   { href: "/submission", label: "Submission", icon: "✎" },
   { href: "/order", label: "Order", icon: "📦" },
-  { href: "/profil", label: "Lainnya", icon: "☰" },
+  { href: "/pengaturan", label: "Pengaturan", icon: "⚙" },
+  { href: "/profil", label: "Profil & Keamanan", icon: "☰" },
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {
