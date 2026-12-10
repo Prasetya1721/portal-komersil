@@ -80,6 +80,15 @@ export default function Login() {
             {loading ? "Memproses..." : "Masuk"}
           </button>
         </form>
+          <div className="mt-4">
+            <button
+              type="button"
+              onClick={() => router.push("/dashboard")}
+              className="w-full border border-gray-300 text-gray-700 py-2.5 rounded-md text-sm font-medium hover:bg-gray-50"
+            >
+              Coba Demo
+            </button>
+          </div>
         <p className="text-xs text-gray-500 mt-4 text-center">
           Lupa kata sandi? <a href="/reset" className="text-brand-700">Atur ulang</a>
         </p>
