@@ -1,0 +1,2066 @@
+"use client";
+
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRouter } from "next/navigation";
+import type {
+  CertStatus,
+  Certificate,
+  CertificateDocument,
+  CertificateType,
+  Company,
+  CompanyChangeRequest,
+  Order,
+  OrderStatus,
+  OrderStatusHistoryEntry,
+  PortalNotification,
+  PortalReminderLog,
+  PortalRole,
+  PortalUser,
+  RealtimeConnectionState,
+  ReminderChannel,
+  SecurityActivityEntry,
+  Submission,
+  SubmissionType,
+} from "@/types/database";
+import {
+  AO_HENDRA,
+  buildInitialSeedSnapshot,
+  computeExpectedCertStatus,
+  type LocalDatabaseSnapshot,
+} from "@/lib/seed-data";
+import { getSupabaseBrowserClient, hasSupabaseConfig } from "@/lib/supabase/client";
+import {
+  addMonthsYmd,
+  formatDateId,
+  formatDateTimeWib,
+  getTodayWibDateString,
+} from "@/lib/utils";
+import { buildSamplePdfBlob } from "@/lib/pdf-preview";
+import { ToastViewport, type ToastItem } from "@/components/ui/Toast";
+
+const STORAGE_DB_KEY = "certtrack_portal_db_v1";
+const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
+const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
+const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit (PRD 6.1)
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 menit (PRD 6.1)
+const MAX_FAILED_LOGINS = 5;
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB (PRD 6.7)
+const ALLOWED_UPLOAD_MIMES = ["application/pdf", "image/jpeg", "image/png"];
+
+interface LockoutRecord {
+  attempts: number;
+  lockedUntilMs: number | null;
+}
+
+export interface SubmissionDraftInput {
+  id?: string;
+  certificate_type_id: string;
+  type: SubmissionType;
+  renewal_of_certificate_id: string | null;
+  object_description: string;
+  location: string;
+  preferred_date: string;
+  field_contact_name: string;
+  field_contact_phone: string;
+  form_data: Record<string, string>;
+}
+
+interface SignedUrlResult {
+  url: string;
+  expiresAtIso: string;
+  fileName: string;
+  mime: string;
+}
+
+interface PortalContextValue {
+  ready: boolean;
+  isSupabaseMode: boolean;
+  todayWib: string;
+  nowMs: number;
+  currentUser: PortalUser | null;
+  company: Company | null;
+  companyUsers: PortalUser[];
+  certificateTypes: CertificateType[];
+  certificates: Certificate[];
+  documents: CertificateDocument[];
+  reminders: PortalReminderLog[];
+  submissions: Submission[];
+  orders: Order[];
+  orderHistory: OrderStatusHistoryEntry[];
+  notifications: PortalNotification[];
+  unreadNotifCount: number;
+  changeRequests: CompanyChangeRequest[];
+  securityLogs: SecurityActivityEntry[];
+  connectionState: RealtimeConnectionState;
+  flashedIds: Record<string, boolean>;
+  pendingExternalUpdate: boolean;
+  applyPendingExternalUpdate: () => void;
+  setFormEditing: (editing: boolean) => void;
+  notifyToast: (toast: Omit<ToastItem, "id">) => void;
+
+  // Auth
+  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logout: (expired?: boolean) => Promise<void>;
+  acceptInvitation: (
+    token: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; email?: string }>;
+  getInvitationPreview: (
+    token: string
+  ) => { email: string; full_name: string; companyName: string; expired: boolean } | null;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  completePasswordReset: (
+    email: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  changePassword: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  toggleMfa: (enable: boolean, otpCode: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // Helpers bisnis
+  getCertificateType: (typeId: string) => CertificateType | undefined;
+  canRequestRenewal: (cert: Certificate) => boolean;
+  createSignedDocumentUrl: (
+    docId: string
+  ) => Promise<{ ok: boolean; data?: SignedUrlResult; error?: string }>;
+
+  // My Company
+  updatePicContactWithOtp: (
+    payload: {
+      pic_name: string;
+      pic_title: string;
+      pic_email: string;
+      pic_whatsapp: string;
+      backup_pic_name: string;
+      backup_pic_email: string;
+      backup_pic_whatsapp: string;
+    },
+    otpCode: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  proposeCompanyLegalChange: (
+    changes: Record<string, string>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateReminderPreferences: (
+    channels: ReminderChannel[],
+    extraEmails: string[]
+  ) => Promise<{ ok: boolean; error?: string }>;
+  inviteCompanyUser: (
+    fullName: string,
+    email: string,
+    role: PortalRole
+  ) => Promise<{ ok: boolean; token?: string; error?: string }>;
+  updateCompanyUserRole: (
+    targetUserId: string,
+    role: PortalRole
+  ) => Promise<{ ok: boolean; error?: string }>;
+  toggleCompanyUserStatus: (targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // Submission & Dokumen
+  saveSubmissionDraft: (
+    input: SubmissionDraftInput
+  ) => Promise<{ ok: boolean; submission?: Submission; error?: string }>;
+  uploadSubmissionDocument: (
+    submissionId: string,
+    documentKey: string,
+    file: File
+  ) => Promise<{ ok: boolean; doc?: CertificateDocument; error?: string }>;
+  removeSubmissionDocument: (docId: string) => Promise<{ ok: boolean; error?: string }>;
+  submitSubmission: (submissionId: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // Notifikasi
+  markNotificationRead: (notifId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  refreshData: () => Promise<void>;
+
+  // Simulasi Realtime Staf Internal BKI (Mode Demo / Uji Kriteria Penerimaan)
+  simulateStaffUpdateValidity: (certId?: string) => void;
+  simulateIncomingReminderH30: (certId?: string) => void;
+  simulateAdvanceActiveOrder: (orderId?: string) => void;
+}
+
+const PortalContext = createContext<PortalContextValue | null>(null);
+
+function makeId(prefix: string): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${prefix}-${hex}`;
+}
+
+export function PortalProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const isSupabaseMode = hasSupabaseConfig();
+
+  const [ready, setReady] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(1796947200000); // Diperbarui saat mount di browser
+  const [todayWib, setTodayWib] = useState<string>("2026-12-11");
+
+  const [db, setDb] = useState<LocalDatabaseSnapshot | null>(null);
+  const [activeUserId, setActiveUserId] = useState<string | null>(null);
+  const [connectionState, setConnectionState] = useState<RealtimeConnectionState>("live");
+  const [flashedIds, setFlashedIds] = useState<Record<string, boolean>>({});
+  const [pendingExternalUpdate, setPendingExternalUpdate] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const deferredSnapshotRef = useRef<LocalDatabaseSnapshot | null>(null);
+  const activeFormsRef = useRef<number>(0);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
+
+  const notifyToast = useCallback((toast: Omit<ToastItem, "id">) => {
+    const id = makeId("toast");
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 5000);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const triggerFlash = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setFlashedIds((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = true;
+      return next;
+    });
+    window.setTimeout(() => {
+      setFlashedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+    }, 2200);
+  }, []);
+
+  const setFormEditing = useCallback((editing: boolean) => {
+    activeFormsRef.current = Math.max(0, activeFormsRef.current + (editing ? 1 : -1));
+  }, []);
+
+  const persistSnapshot = useCallback(
+    (
+      updater: (prev: LocalDatabaseSnapshot) => LocalDatabaseSnapshot,
+      broadcastMeta?: { flashed?: string[]; toastTitle?: string; toastDesc?: string }
+    ) => {
+      setDb((prev) => {
+        const base = prev ?? buildInitialSeedSnapshot(todayWib);
+        const next = updater(base);
+        try {
+          localStorage.setItem(STORAGE_DB_KEY, JSON.stringify(next));
+        } catch {
+          // Abaikan kuota penyimpanan lokal
+        }
+        if (channelRef.current) {
+          channelRef.current.postMessage({
+            type: "SNAPSHOT_UPDATED",
+            flashed: broadcastMeta?.flashed ?? [],
+            toastTitle: broadcastMeta?.toastTitle,
+            toastDesc: broadcastMeta?.toastDesc,
+          });
+        }
+        return next;
+      });
+      if (broadcastMeta?.flashed?.length) {
+        triggerFlash(broadcastMeta.flashed);
+      }
+    },
+    [todayWib, triggerFlash]
+  );
+
+  // Muat state awal di browser (menghindari Date.now() saat prerender SSR)
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const currentMs = Date.now();
+      const currentWib = getTodayWibDateString(currentMs);
+      setNowMs(currentMs);
+      setTodayWib(currentWib);
+
+      let loadedDb: LocalDatabaseSnapshot | null = null;
+      try {
+        const raw = localStorage.getItem(STORAGE_DB_KEY);
+        if (raw) {
+          loadedDb = JSON.parse(raw) as LocalDatabaseSnapshot;
+        }
+      } catch {
+        loadedDb = null;
+      }
+
+      if (!loadedDb) {
+        loadedDb = buildInitialSeedSnapshot(currentWib);
+        try {
+          localStorage.setItem(STORAGE_DB_KEY, JSON.stringify(loadedDb));
+        } catch {
+          // ignore
+        }
+      } else {
+        // Rekalkulasi status sertifikat terhadap tanggal WIB hari ini
+        const tMap = new Map(loadedDb.certificateTypes.map((t) => [t.id, t]));
+        loadedDb = {
+          ...loadedDb,
+          certificates: loadedDb.certificates.map((c) => ({
+            ...c,
+            status: computeExpectedCertStatus(
+              c,
+              tMap.get(c.certificate_type_id)?.expiring_threshold_days ?? 90,
+              currentWib
+            ),
+          })),
+        };
+      }
+
+      const storedUid = localStorage.getItem(STORAGE_USER_KEY) || "pu-a-admin";
+      setDb(loadedDb);
+      setActiveUserId(storedUid === "NONE" ? null : storedUid);
+      setConnectionState(navigator.onLine ? "live" : "offline");
+      setReady(true);
+
+      // Pastikan cookie sesi demo sinkron bila user aktif
+      if (!isSupabaseMode && storedUid && storedUid !== "NONE") {
+        fetch("/api/demo-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: storedUid }),
+        }).catch(() => undefined);
+      }
+    });
+
+    const clockTimer = window.setInterval(() => {
+      const ms = Date.now();
+      setNowMs(ms);
+      setTodayWib(getTodayWibDateString(ms));
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(clockTimer);
+    };
+  }, [isSupabaseMode]);
+
+  // Sinkronisasi Realtime lintas tab (BroadcastChannel) + Online/Offline + Polling 30 dtk
+  useEffect(() => {
+    if (!ready) return;
+
+    function handleOnline() {
+      setConnectionState("reconnecting");
+      window.setTimeout(() => setConnectionState("live"), 700);
+    }
+
+    function handleOffline() {
+      setConnectionState("offline");
+    }
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    if (typeof BroadcastChannel !== "undefined") {
+      const bc = new BroadcastChannel(BROADCAST_CHANNEL);
+      channelRef.current = bc;
+      bc.onmessage = (event) => {
+        if (event.data?.type !== "SNAPSHOT_UPDATED") return;
+        try {
+          const raw = localStorage.getItem(STORAGE_DB_KEY);
+          if (!raw) return;
+          const incoming = JSON.parse(raw) as LocalDatabaseSnapshot;
+          if (activeFormsRef.current > 0) {
+            deferredSnapshotRef.current = incoming;
+            setPendingExternalUpdate(true);
+          } else {
+            setDb(incoming);
+            if (Array.isArray(event.data.flashed)) {
+              triggerFlash(event.data.flashed);
+            }
+          }
+          if (event.data.toastTitle) {
+            notifyToast({
+              title: event.data.toastTitle,
+              description: event.data.toastDesc,
+              tone: "info",
+            });
+          }
+        } catch {
+          // ignore
+        }
+      };
+    }
+
+    // Fallback polling 30 detik (PRD 7)
+    const pollTimer = window.setInterval(() => {
+      if (!navigator.onLine) return;
+      if (activeFormsRef.current > 0) return;
+      try {
+        const raw = localStorage.getItem(STORAGE_DB_KEY);
+        if (raw) {
+          setDb(JSON.parse(raw) as LocalDatabaseSnapshot);
+        }
+      } catch {
+        // ignore
+      }
+    }, 30_000);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.clearInterval(pollTimer);
+      channelRef.current?.close();
+      channelRef.current = null;
+    };
+  }, [ready, notifyToast, triggerFlash]);
+
+  // Langganan Supabase Realtime bila konfigurasi Supabase aktif (PRD 7)
+  useEffect(() => {
+    if (!isSupabaseMode || !ready) return;
+    const supabase = getSupabaseBrowserClient();
+    const user = db?.users.find((u) => u.id === activeUserId);
+    if (!supabase || !user) return;
+
+    const channel = supabase
+      .channel(`company:${user.company_id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "certificates",
+          filter: `company_id=eq.${user.company_id}`,
+        },
+        (payload) => {
+          const changedId = (payload.new as { id?: string })?.id;
+          if (changedId) triggerFlash([changedId]);
+          if (activeFormsRef.current > 0) {
+            setPendingExternalUpdate(true);
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const row = payload.new as PortalNotification;
+          notifyToast({
+            title: row.title,
+            description: row.body ?? undefined,
+            tone: "info",
+          });
+        }
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") setConnectionState("live");
+        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setConnectionState("reconnecting");
+        }
+      });
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [isSupabaseMode, ready, activeUserId, db?.users, notifyToast, triggerFlash]);
+
+  const applyPendingExternalUpdate = useCallback(() => {
+    if (deferredSnapshotRef.current) {
+      setDb(deferredSnapshotRef.current);
+      deferredSnapshotRef.current = null;
+    }
+    setPendingExternalUpdate(false);
+  }, []);
+
+  const currentUser = useMemo(() => {
+    if (!db || !activeUserId) return null;
+    return db.users.find((u) => u.id === activeUserId && u.status === "aktif") ?? null;
+  }, [db, activeUserId]);
+
+  const logout = useCallback(
+    async (expired = false) => {
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        await supabase?.auth.signOut();
+      }
+      await fetch("/api/demo-session", { method: "DELETE" }).catch(() => undefined);
+      try {
+        localStorage.setItem(STORAGE_USER_KEY, "NONE");
+      } catch {
+        // ignore
+      }
+      setActiveUserId(null);
+      router.push(expired ? "/login?expired=1" : "/login");
+    },
+    [isSupabaseMode, router]
+  );
+
+  // Penguncian otomatis sesi setelah 30 menit tidak aktif (PRD 6.1)
+  useEffect(() => {
+    if (!ready || !currentUser) return;
+    let idleTimer = window.setTimeout(() => {
+      void logout(true);
+    }, IDLE_TIMEOUT_MS);
+
+    let lastReset = Date.now();
+    function resetIdle() {
+      const now = Date.now();
+      if (now - lastReset < 5000) return;
+      lastReset = now;
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        void logout(true);
+      }, IDLE_TIMEOUT_MS);
+    }
+
+    const events = ["mousemove", "keydown", "click", "touchstart", "scroll"];
+    events.forEach((ev) => window.addEventListener(ev, resetIdle, { passive: true }));
+
+    return () => {
+      window.clearTimeout(idleTimer);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdle));
+    };
+  }, [ready, currentUser, logout]);
+
+  // ===== Isolasi ketat berdasarkan company_id milik pengguna aktif (RLS kontrak PRD 8) =====
+  const myCompanyId = currentUser?.company_id ?? null;
+
+  const company = useMemo(() => {
+    if (!db || !myCompanyId) return null;
+    return db.companies.find((c) => c.id === myCompanyId) ?? null;
+  }, [db, myCompanyId]);
+
+  const companyUsers = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.users.filter((u) => u.company_id === myCompanyId);
+  }, [db, myCompanyId]);
+
+  const certificateTypes = useMemo(() => {
+    if (!db) return [];
+    return db.certificateTypes.filter((t) => t.is_active);
+  }, [db]);
+
+  const certificates = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.certificates.filter((c) => c.company_id === myCompanyId);
+  }, [db, myCompanyId]);
+
+  // Hanya dokumen dengan visible_in_portal = true dan company_id milik sendiri (PRD 6.5 & 8.2)
+  const documents = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.documents
+      .filter((d) => d.company_id === myCompanyId && d.visible_in_portal)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [db, myCompanyId]);
+
+  const reminders = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.reminders
+      .filter((r) => r.company_id === myCompanyId && r.status === "TERKIRIM")
+      .sort((a, b) => (b.sent_at ?? b.scheduled_at).localeCompare(a.sent_at ?? a.scheduled_at));
+  }, [db, myCompanyId]);
+
+  const submissions = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.submissions
+      .filter((s) => s.company_id === myCompanyId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }, [db, myCompanyId]);
+
+  const orders = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.orders
+      .filter((o) => o.company_id === myCompanyId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }, [db, myCompanyId]);
+
+  const orderHistory = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    const allowedOrderIds = new Set(orders.map((o) => o.id));
+    return db.orderHistory
+      .filter((h) => h.visible_in_portal && allowedOrderIds.has(h.order_id))
+      .sort((a, b) => a.changed_at.localeCompare(b.changed_at));
+  }, [db, myCompanyId, orders]);
+
+  const notifications = useMemo(() => {
+    if (!db || !currentUser) return [];
+    return db.notifications
+      .filter((n) => n.user_id === currentUser.id && n.company_id === currentUser.company_id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [db, currentUser]);
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read_at).length,
+    [notifications]
+  );
+
+  const changeRequests = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.changeRequests
+      .filter((cr) => cr.company_id === myCompanyId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [db, myCompanyId]);
+
+  const securityLogs = useMemo(() => {
+    if (!db || !currentUser) return [];
+    return db.securityLogs[currentUser.id] ?? [];
+  }, [db, currentUser]);
+
+  const appendSecurityLog = useCallback(
+    (userId: string, action: string, detail: string) => {
+      const entry: SecurityActivityEntry = {
+        id: makeId("sec"),
+        action,
+        detail,
+        at: new Date().toISOString(),
+      };
+      persistSnapshot((prev) => ({
+        ...prev,
+        securityLogs: {
+          ...prev.securityLogs,
+          [userId]: [entry, ...(prev.securityLogs[userId] ?? [])].slice(0, 25),
+        },
+      }));
+    },
+    [persistSnapshot]
+  );
+
+  // ===== Autentikasi dengan Penguncian 15 Menit (PRD 6.1) =====
+  const login = useCallback(
+    async (emailInput: string, passwordInput: string): Promise<{ ok: boolean; error?: string }> => {
+      const email = emailInput.trim().toLowerCase();
+      if (!email || !passwordInput) {
+        return { ok: false, error: "Masukkan email dan kata sandi." };
+      }
+
+      let lockMap: Record<string, LockoutRecord> = {};
+      try {
+        const rawLock = localStorage.getItem(STORAGE_LOCKOUT_KEY);
+        if (rawLock) lockMap = JSON.parse(rawLock) as Record<string, LockoutRecord>;
+      } catch {
+        lockMap = {};
+      }
+
+      const currentLock = lockMap[email] ?? { attempts: 0, lockedUntilMs: null };
+      const now = Date.now();
+      if (currentLock.lockedUntilMs && currentLock.lockedUntilMs > now) {
+        const minsLeft = Math.max(1, Math.ceil((currentLock.lockedUntilMs - now) / 60_000));
+        return {
+          ok: false,
+          error: `Akun dikunci sementara karena percobaan login gagal berulang. Coba lagi dalam ${minsLeft} menit.`,
+        };
+      }
+
+      const recordFailure = () => {
+        const attempts =
+          currentLock.lockedUntilMs && currentLock.lockedUntilMs <= now
+            ? 1
+            : currentLock.attempts + 1;
+        const lockedUntilMs = attempts >= MAX_FAILED_LOGINS ? now + LOCKOUT_DURATION_MS : null;
+        lockMap[email] = { attempts, lockedUntilMs };
+        try {
+          localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+        } catch {
+          // ignore
+        }
+        if (lockedUntilMs) {
+          return "Terlalu banyak percobaan gagal. Akun dikunci sementara selama 15 menit.";
+        }
+        return `Email atau kata sandi tidak sesuai. (${MAX_FAILED_LOGINS - attempts} percobaan tersisa)`;
+      };
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) return { ok: false, error: "Layanan autentikasi belum siap." };
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password: passwordInput,
+        });
+        if (error) {
+          return { ok: false, error: recordFailure() };
+        }
+        delete lockMap[email];
+        localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+        return { ok: true };
+      }
+
+      const snapshot = db ?? buildInitialSeedSnapshot(todayWib);
+      const matchedUser = snapshot.users.find((u) => u.email.toLowerCase() === email);
+      const expectedPwd = snapshot.passwords[email];
+
+      if (!matchedUser || !expectedPwd || expectedPwd !== passwordInput) {
+        return { ok: false, error: recordFailure() };
+      }
+
+      if (matchedUser.status === "nonaktif") {
+        return {
+          ok: false,
+          error: "Akun Anda telah dinonaktifkan. Hubungi Admin Perusahaan atau Account Officer BKI.",
+        };
+      }
+      if (matchedUser.status === "diundang") {
+        return {
+          ok: false,
+          error: "Akun belum diaktifkan. Buka tautan undangan email terlebih dahulu.",
+        };
+      }
+
+      delete lockMap[email];
+      try {
+        localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+        localStorage.setItem(STORAGE_USER_KEY, matchedUser.id);
+      } catch {
+        // ignore
+      }
+
+      await fetch("/api/demo-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: matchedUser.id }),
+      }).catch(() => undefined);
+
+      const loginIso = new Date().toISOString();
+      setActiveUserId(matchedUser.id);
+      persistSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === matchedUser.id ? { ...u, last_login_at: loginIso } : u
+        ),
+        securityLogs: {
+          ...prev.securityLogs,
+          [matchedUser.id]: [
+            {
+              id: makeId("sec"),
+              action: "Login berhasil",
+              detail: `Masuk sebagai ${matchedUser.email}`,
+              at: loginIso,
+            },
+            ...(prev.securityLogs[matchedUser.id] ?? []),
+          ].slice(0, 25),
+        },
+      }));
+
+      return { ok: true };
+    },
+    [db, isSupabaseMode, persistSnapshot, todayWib]
+  );
+
+  const getInvitationPreview = useCallback(
+    (token: string) => {
+      if (!db || !token) return null;
+      const inv = db.invitations.find((i) => i.token === token && !i.accepted_at);
+      if (!inv) return null;
+      const comp = db.companies.find((c) => c.id === inv.company_id);
+      const expired = new Date(inv.expires_at).getTime() < Date.now();
+      return {
+        email: inv.email,
+        full_name: inv.full_name,
+        companyName: comp?.name ?? "Perusahaan Customer BKI Komersil",
+        expired,
+      };
+    },
+    [db]
+  );
+
+  const acceptInvitation = useCallback(
+    async (token: string, password: string) => {
+      if (password.length < 8) {
+        return { ok: false, error: "Kata sandi minimal 8 karakter." };
+      }
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } = (await supabase?.auth.updateUser({ password })) ?? {};
+        if (error) {
+          return {
+            ok: false,
+            error: "Tautan undangan tidak valid atau telah melewati masa berlaku 7 hari.",
+          };
+        }
+        return { ok: true };
+      }
+
+      const snapshot = db ?? buildInitialSeedSnapshot(todayWib);
+      const inv = snapshot.invitations.find((i) => i.token === token && !i.accepted_at);
+      if (!inv) {
+        return { ok: false, error: "Tautan undangan tidak ditemukan atau sudah pernah digunakan." };
+      }
+      if (new Date(inv.expires_at).getTime() < Date.now()) {
+        return {
+          ok: false,
+          error: "Tautan undangan telah kedaluwarsa (melewati batas 7 hari). Hubungi Admin atau BKI Komersil.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const existingUser = snapshot.users.find(
+        (u) => u.email.toLowerCase() === inv.email.toLowerCase()
+      );
+      const userId = existingUser?.id ?? makeId("pu");
+
+      persistSnapshot((prev) => {
+        const nextUsers = existingUser
+          ? prev.users.map((u) =>
+              u.id === existingUser.id
+                ? { ...u, status: "aktif" as const, last_login_at: nowIso, updated_at: nowIso }
+                : u
+            )
+          : [
+              ...prev.users,
+              {
+                id: userId,
+                company_id: inv.company_id,
+                full_name: inv.full_name,
+                email: inv.email,
+                phone: null,
+                role: inv.role,
+                status: "aktif" as const,
+                last_login_at: nowIso,
+                mfa_enabled: false,
+                created_at: nowIso,
+                updated_at: nowIso,
+                version: 1,
+              },
+            ];
+
+        return {
+          ...prev,
+          users: nextUsers,
+          passwords: {
+            ...prev.passwords,
+            [inv.email.toLowerCase()]: password,
+          },
+          invitations: prev.invitations.map((i) =>
+            i.token === token ? { ...i, accepted_at: nowIso } : i
+          ),
+        };
+      });
+
+      localStorage.setItem(STORAGE_USER_KEY, userId);
+      setActiveUserId(userId);
+      await fetch("/api/demo-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      }).catch(() => undefined);
+
+      return { ok: true, email: inv.email };
+    },
+    [db, isSupabaseMode, persistSnapshot, todayWib]
+  );
+
+  const requestPasswordReset = useCallback(
+    async (emailInput: string) => {
+      const email = emailInput.trim().toLowerCase();
+      if (!email || !email.includes("@")) {
+        return { ok: false, error: "Masukkan alamat email yang valid." };
+      }
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } =
+          (await supabase?.auth.resetPasswordForEmail(email, {
+            redirectTo: `${window.location.origin}/atur-ulang-kata-sandi`,
+          })) ?? {};
+        if (error) {
+          return { ok: false, error: "Terjadi kendala. Coba lagi atau hubungi cs@bki.co.id." };
+        }
+      }
+      return { ok: true };
+    },
+    [isSupabaseMode]
+  );
+
+  const completePasswordReset = useCallback(
+    async (emailInput: string, newPassword: string) => {
+      if (newPassword.length < 8) {
+        return { ok: false, error: "Kata sandi baru minimal 8 karakter." };
+      }
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } = (await supabase?.auth.updateUser({ password: newPassword })) ?? {};
+        if (error) return { ok: false, error: error.message };
+        return { ok: true };
+      }
+      const email = emailInput.trim().toLowerCase();
+      persistSnapshot((prev) => ({
+        ...prev,
+        passwords: {
+          ...prev.passwords,
+          [email]: newPassword,
+        },
+      }));
+      return { ok: true };
+    },
+    [isSupabaseMode, persistSnapshot]
+  );
+
+  const changePassword = useCallback(
+    async (newPassword: string) => {
+      if (!currentUser) return { ok: false, error: "Sesi tidak ditemukan." };
+      if (newPassword.length < 8) {
+        return { ok: false, error: "Kata sandi baru minimal 8 karakter." };
+      }
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } = (await supabase?.auth.updateUser({ password: newPassword })) ?? {};
+        if (error) return { ok: false, error: error.message };
+      } else {
+        persistSnapshot((prev) => ({
+          ...prev,
+          passwords: {
+            ...prev.passwords,
+            [currentUser.email.toLowerCase()]: newPassword,
+          },
+        }));
+      }
+      appendSecurityLog(currentUser.id, "Ubah kata sandi", "Kata sandi akun berhasil diperbarui.");
+      return { ok: true };
+    },
+    [appendSecurityLog, currentUser, isSupabaseMode, persistSnapshot]
+  );
+
+  const toggleMfa = useCallback(
+    async (enable: boolean, otpCode: string) => {
+      if (!currentUser) return { ok: false, error: "Sesi tidak ditemukan." };
+      if (enable && !/^\d{6}$/.test(otpCode.trim())) {
+        return { ok: false, error: "Masukkan 6 digit kode TOTP dari aplikasi autentikator." };
+      }
+      persistSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === currentUser.id ? { ...u, mfa_enabled: enable } : u
+        ),
+      }));
+      appendSecurityLog(
+        currentUser.id,
+        enable ? "MFA TOTP diaktifkan" : "MFA TOTP dinonaktifkan",
+        "Pengaturan autentikasi dua faktor diperbarui."
+      );
+      return { ok: true };
+    },
+    [appendSecurityLog, currentUser, persistSnapshot]
+  );
+
+  // ===== Helpers Bisnis =====
+  const getCertificateType = useCallback(
+    (typeId: string) => db?.certificateTypes.find((t) => t.id === typeId),
+    [db?.certificateTypes]
+  );
+
+  /**
+   * Aturan Bisnis 8.6: Tombol Ajukan Perpanjangan hanya muncul untuk sertifikat berstatus
+   * AKAN_JATUH_TEMPO atau KEDALUWARSA, belum memiliki order/pengajuan perpanjangan berjalan,
+   * dan pengguna berperan Admin Perusahaan atau Staf.
+   */
+  const canRequestRenewal = useCallback(
+    (cert: Certificate): boolean => {
+      if (!currentUser || currentUser.role === "company_viewer") return false;
+      if (cert.company_id !== currentUser.company_id) return false;
+      if (cert.status !== "AKAN_JATUH_TEMPO" && cert.status !== "KEDALUWARSA") return false;
+      if (cert.renewal_in_progress) return false;
+      const hasOpenRenewalSub = submissions.some(
+        (s) =>
+          s.renewal_of_certificate_id === cert.id &&
+          s.status !== "DITOLAK"
+      );
+      return !hasOpenRenewalSub;
+    },
+    [currentUser, submissions]
+  );
+
+  const createSignedDocumentUrl = useCallback(
+    async (docId: string): Promise<{ ok: boolean; data?: SignedUrlResult; error?: string }> => {
+      if (!currentUser || !db) {
+        return { ok: false, error: "Sesi pengguna tidak valid." };
+      }
+      // Validasi berlapis: company_id === milik sendiri DAN visible_in_portal === true (Kriteria 12.4)
+      const doc = db.documents.find(
+        (d) =>
+          d.id === docId &&
+          d.company_id === currentUser.company_id &&
+          d.visible_in_portal === true
+      );
+      if (!doc) {
+        return {
+          ok: false,
+          error: "Dokumen tidak ditemukan atau tidak diizinkan untuk diakses melalui portal.",
+        };
+      }
+
+      const expiresAtIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const bucket = doc.uploaded_side === "PORTAL" ? "submission-docs" : "certificate-docs";
+        const { data, error } =
+          (await supabase?.storage.from(bucket).createSignedUrl(doc.file_path, 300)) ?? {};
+        if (error || !data?.signedUrl) {
+          return { ok: false, error: "Gagal membuat tautan unduh aman." };
+        }
+        appendSecurityLog(currentUser.id, "Akses dokumen", `${doc.file_name} (signed URL 5 menit)`);
+        return {
+          ok: true,
+          data: {
+            url: data.signedUrl,
+            expiresAtIso,
+            fileName: doc.file_name,
+            mime: doc.mime,
+          },
+        };
+      }
+
+      // Gunakan blob asli jika baru diunggah pada sesi ini, atau buat PDF contoh yang valid
+      const cachedUrl = uploadedBlobUrlsRef.current[doc.id];
+      const cert = db.certificates.find((c) => c.id === doc.certificate_id);
+      const certType = cert ? getCertificateType(cert.certificate_type_id) : undefined;
+      const url =
+        cachedUrl ??
+        URL.createObjectURL(
+          buildSamplePdfBlob([
+            "BKI KOMERSIL CABANG PONTIANAK - DOKUMEN PORTAL",
+            `Perusahaan: ${company?.name ?? "-"}`,
+            `Berkas: ${doc.file_name}`,
+            `Kategori: ${doc.category}`,
+            cert ? `Nomor Sertifikat: ${cert.certificate_number}` : "Lampiran Pengajuan (Submission)",
+            certType ? `Jenis Sertifikasi: ${certType.name}` : "",
+            cert ? `Objek / Lokasi: ${cert.object_description ?? "-"} (${cert.location ?? "-"})` : "",
+            cert ? `Masa Berlaku: ${formatDateId(cert.issue_date)} s.d. ${formatDateId(cert.valid_until)}` : "",
+            `Signed URL berlaku 5 menit hingga: ${formatDateTimeWib(expiresAtIso)}`,
+          ].filter(Boolean))
+        );
+
+      // Catat bukti "dibaca" pada reminder sertifikat terkait & audit log (PRD 7)
+      persistSnapshot((prev) => ({
+        ...prev,
+        reminders: prev.reminders.map((r) =>
+          doc.certificate_id && r.certificate_id === doc.certificate_id && !r.read_at
+            ? { ...r, read_at: new Date().toISOString() }
+            : r
+        ),
+      }));
+      appendSecurityLog(currentUser.id, "Unduh / pratinjau dokumen", doc.file_name);
+
+      return {
+        ok: true,
+        data: {
+          url,
+          expiresAtIso,
+          fileName: doc.file_name,
+          mime: doc.mime,
+        },
+      };
+    },
+    [appendSecurityLog, company?.name, currentUser, db, getCertificateType, isSupabaseMode, persistSnapshot]
+  );
+
+  // ===== My Company (PRD 6.3) =====
+  const updatePicContactWithOtp = useCallback(
+    async (
+      payload: {
+        pic_name: string;
+        pic_title: string;
+        pic_email: string;
+        pic_whatsapp: string;
+        backup_pic_name: string;
+        backup_pic_email: string;
+        backup_pic_whatsapp: string;
+      },
+      otpCode: string
+    ) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Hanya Admin Perusahaan yang dapat mengubah kontak PIC." };
+      }
+      if (!/^\d{6}$/.test(otpCode.trim())) {
+        return { ok: false, error: "Kode OTP harus terdiri dari 6 digit angka." };
+      }
+      const nowIso = new Date().toISOString();
+      persistSnapshot(
+        (prev) => ({
+          ...prev,
+          companies: prev.companies.map((c) =>
+            c.id === currentUser.company_id
+              ? {
+                  ...c,
+                  pic_name: payload.pic_name.trim(),
+                  pic_title: payload.pic_title.trim(),
+                  pic_email: payload.pic_email.trim(),
+                  pic_whatsapp: payload.pic_whatsapp.trim(),
+                  backup_pic_name: payload.backup_pic_name.trim() || null,
+                  backup_pic_email: payload.backup_pic_email.trim() || null,
+                  backup_pic_whatsapp: payload.backup_pic_whatsapp.trim() || null,
+                  updated_at: nowIso,
+                  version: c.version + 1,
+                }
+              : c
+          ),
+        }),
+        { toastTitle: "Kontak PIC diperbarui", toastDesc: "Perubahan kontak berlaku langsung setelah verifikasi OTP." }
+      );
+      appendSecurityLog(currentUser.id, "Verifikasi OTP & ubah kontak PIC", `Email PIC: ${payload.pic_email}`);
+      return { ok: true };
+    },
+    [appendSecurityLog, currentUser, persistSnapshot]
+  );
+
+  const proposeCompanyLegalChange = useCallback(
+    async (changes: Record<string, string>) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Hanya Admin Perusahaan yang dapat mengusulkan perubahan data." };
+      }
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(changes)) {
+        if (v.trim()) cleaned[k] = v.trim();
+      }
+      if (Object.keys(cleaned).length === 0) {
+        return { ok: false, error: "Tidak ada perubahan data yang diisi." };
+      }
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } =
+          (await supabase?.from("company_change_requests").insert({
+            company_id: currentUser.company_id,
+            requested_by: currentUser.id,
+            changes: cleaned,
+          })) ?? {};
+        if (error) return { ok: false, error: error.message };
+      }
+
+      const newReq: CompanyChangeRequest = {
+        id: makeId("ccr"),
+        company_id: currentUser.company_id,
+        requested_by: currentUser.id,
+        changes: cleaned,
+        status: "MENUNGGU",
+        review_note: null,
+        reviewed_at: null,
+        created_at: new Date().toISOString(),
+      };
+      persistSnapshot((prev) => ({
+        ...prev,
+        changeRequests: [newReq, ...prev.changeRequests],
+      }));
+      appendSecurityLog(currentUser.id, "Usulan perubahan data legal", Object.keys(cleaned).join(", "));
+      return { ok: true };
+    },
+    [appendSecurityLog, currentUser, isSupabaseMode, persistSnapshot]
+  );
+
+  const updateReminderPreferences = useCallback(
+    async (channels: ReminderChannel[], extraEmails: string[]) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Hanya Admin Perusahaan yang dapat mengatur preferensi reminder." };
+      }
+      const cleanEmails = Array.from(
+        new Set(extraEmails.map((e) => e.trim().toLowerCase()).filter(Boolean))
+      );
+      if (cleanEmails.length > 5) {
+        return { ok: false, error: "Penerima tambahan maksimal 5 alamat email." };
+      }
+      for (const em of cleanEmails) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+          return { ok: false, error: `Format email tidak valid: ${em}` };
+        }
+      }
+
+      const mergedChannels = Array.from(new Set<ReminderChannel>([...channels, "INAPP"]));
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } =
+          (await supabase?.rpc("portal_update_reminder_prefs", {
+            p_channels: mergedChannels,
+            p_extra_emails: cleanEmails,
+          })) ?? {};
+        if (error) return { ok: false, error: error.message };
+      }
+
+      persistSnapshot((prev) => ({
+        ...prev,
+        companies: prev.companies.map((c) =>
+          c.id === currentUser.company_id
+            ? {
+                ...c,
+                reminder_channels: mergedChannels,
+                extra_reminder_emails: cleanEmails,
+                updated_at: new Date().toISOString(),
+                version: c.version + 1,
+              }
+            : c
+        ),
+      }));
+      appendSecurityLog(
+        currentUser.id,
+        "Ubah preferensi reminder",
+        `Kanal: ${mergedChannels.join(", ")} · Email tambahan: ${cleanEmails.length}`
+      );
+      return { ok: true };
+    },
+    [appendSecurityLog, currentUser, isSupabaseMode, persistSnapshot]
+  );
+
+  const inviteCompanyUser = useCallback(
+    async (fullName: string, emailInput: string, role: PortalRole) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Hanya Admin Perusahaan yang dapat mengundang pengguna." };
+      }
+      const email = emailInput.trim().toLowerCase();
+      if (!fullName.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return { ok: false, error: "Masukkan nama lengkap dan alamat email perusahaan yang valid." };
+      }
+      if (db?.users.some((u) => u.email.toLowerCase() === email)) {
+        return { ok: false, error: "Email tersebut sudah terdaftar pada portal." };
+      }
+
+      const token = `INV-${Math.random().toString(36).slice(2, 8).toUpperCase()}-2026`;
+      const nowIso = new Date().toISOString();
+      const expiresIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const newUser: PortalUser = {
+        id: makeId("pu"),
+        company_id: currentUser.company_id,
+        full_name: fullName.trim(),
+        email,
+        phone: null,
+        role,
+        status: "diundang",
+        last_login_at: null,
+        mfa_enabled: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+        version: 1,
+      };
+
+      persistSnapshot((prev) => ({
+        ...prev,
+        users: [...prev.users, newUser],
+        invitations: [
+          {
+            token,
+            email,
+            company_id: currentUser.company_id,
+            full_name: fullName.trim(),
+            role,
+            expires_at: expiresIso,
+            accepted_at: null,
+          },
+          ...prev.invitations,
+        ],
+      }));
+      appendSecurityLog(currentUser.id, "Undang pengguna perusahaan", `${email} (${role})`);
+      return { ok: true, token };
+    },
+    [appendSecurityLog, currentUser, db?.users, persistSnapshot]
+  );
+
+  const updateCompanyUserRole = useCallback(
+    async (targetUserId: string, role: PortalRole) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Akses ditolak." };
+      }
+      if (targetUserId === currentUser.id && role !== "company_admin") {
+        return { ok: false, error: "Anda tidak dapat menurunkan peran akun Anda sendiri." };
+      }
+      persistSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === targetUserId && u.company_id === currentUser.company_id
+            ? { ...u, role, updated_at: new Date().toISOString(), version: u.version + 1 }
+            : u
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentUser, persistSnapshot]
+  );
+
+  const toggleCompanyUserStatus = useCallback(
+    async (targetUserId: string) => {
+      if (!currentUser || currentUser.role !== "company_admin") {
+        return { ok: false, error: "Akses ditolak." };
+      }
+      if (targetUserId === currentUser.id) {
+        return { ok: false, error: "Anda tidak dapat menonaktifkan akun Anda sendiri." };
+      }
+      persistSnapshot((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => {
+          if (u.id !== targetUserId || u.company_id !== currentUser.company_id) return u;
+          const nextStatus = u.status === "nonaktif" ? "aktif" : "nonaktif";
+          return { ...u, status: nextStatus, updated_at: new Date().toISOString() };
+        }),
+      }));
+      return { ok: true };
+    },
+    [currentUser, persistSnapshot]
+  );
+
+  // ===== Submission & Lampiran (PRD 6.7) =====
+  const saveSubmissionDraft = useCallback(
+    async (input: SubmissionDraftInput) => {
+      if (!currentUser || currentUser.role === "company_viewer") {
+        return { ok: false, error: "Peran Viewer tidak memiliki hak membuat atau mengubah pengajuan." };
+      }
+      const nowIso = new Date().toISOString();
+      const existing = input.id
+        ? submissions.find((s) => s.id === input.id && s.company_id === currentUser.company_id)
+        : undefined;
+
+      if (existing && existing.status !== "DRAF" && existing.status !== "PERLU_PERBAIKAN") {
+        return { ok: false, error: "Pengajuan yang sedang ditinjau tidak dapat diubah." };
+      }
+
+      const year = todayWib.slice(0, 4);
+      const nextSeq = (db?.submissions.length ?? 0) + 125;
+      const saved: Submission = existing
+        ? {
+            ...existing,
+            certificate_type_id: input.certificate_type_id,
+            type: input.type,
+            renewal_of_certificate_id:
+              input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+            object_description: input.object_description,
+            location: input.location,
+            preferred_date: input.preferred_date || null,
+            field_contact_name: input.field_contact_name,
+            field_contact_phone: input.field_contact_phone,
+            form_data: input.form_data,
+            updated_at: nowIso,
+            version: existing.version + 1,
+          }
+        : {
+            id: makeId("sub"),
+            number: `SUB-${year}-${String(nextSeq).padStart(6, "0")}`,
+            company_id: currentUser.company_id,
+            certificate_type_id: input.certificate_type_id,
+            type: input.type,
+            renewal_of_certificate_id:
+              input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+            status: "DRAF",
+            object_description: input.object_description,
+            location: input.location,
+            preferred_date: input.preferred_date || null,
+            field_contact_name: input.field_contact_name,
+            field_contact_phone: input.field_contact_phone,
+            form_data: input.form_data,
+            review_note: null,
+            submitted_at: null,
+            submitted_by: null,
+            reviewed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+            version: 1,
+          };
+
+      persistSnapshot((prev) => ({
+        ...prev,
+        submissions: existing
+          ? prev.submissions.map((s) => (s.id === saved.id ? saved : s))
+          : [saved, ...prev.submissions],
+      }));
+
+      return { ok: true, submission: saved };
+    },
+    [currentUser, db?.submissions.length, persistSnapshot, submissions, todayWib]
+  );
+
+  const uploadSubmissionDocument = useCallback(
+    async (submissionId: string, documentKey: string, file: File) => {
+      if (!currentUser || currentUser.role === "company_viewer") {
+        return { ok: false, error: "Akses unggah ditolak untuk peran Viewer." };
+      }
+      if (!ALLOWED_UPLOAD_MIMES.includes(file.type)) {
+        return {
+          ok: false,
+          error: "Format berkas tidak didukung. Unggah berkas PDF, JPG, atau PNG.",
+        };
+      }
+      if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+        return {
+          ok: false,
+          error: "Ukuran berkas melebihi batas maksimum 20 MB per berkas.",
+        };
+      }
+
+      const sub = submissions.find((s) => s.id === submissionId);
+      if (!sub || (sub.status !== "DRAF" && sub.status !== "PERLU_PERBAIKAN")) {
+        return { ok: false, error: "Pengajuan tidak dalam status Draf atau Perlu Perbaikan." };
+      }
+
+      const docId = makeId("doc");
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const filePath = `${currentUser.company_id}/${submissionId}/${docId}-${safeName}`;
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error: upErr } =
+          (await supabase?.storage.from("submission-docs").upload(filePath, file)) ?? {};
+        if (upErr) return { ok: false, error: upErr.message };
+      } else {
+        uploadedBlobUrlsRef.current[docId] = URL.createObjectURL(file);
+      }
+
+      const newDoc: CertificateDocument = {
+        id: docId,
+        company_id: currentUser.company_id,
+        certificate_id: sub.renewal_of_certificate_id,
+        submission_id: submissionId,
+        order_id: null,
+        document_key: documentKey,
+        category: "DIUNGGAH_CUSTOMER",
+        file_path: filePath,
+        file_name: file.name,
+        mime: file.type,
+        size_bytes: file.size,
+        version_no: 1,
+        visible_in_portal: true,
+        uploaded_side: "PORTAL",
+        created_at: new Date().toISOString(),
+      };
+
+      persistSnapshot((prev) => ({
+        ...prev,
+        documents: [
+          newDoc,
+          ...prev.documents.filter(
+            (d) => !(d.submission_id === submissionId && d.document_key === documentKey)
+          ),
+        ],
+      }));
+
+      return { ok: true, doc: newDoc };
+    },
+    [currentUser, isSupabaseMode, persistSnapshot, submissions]
+  );
+
+  const removeSubmissionDocument = useCallback(
+    async (docId: string) => {
+      if (!currentUser || currentUser.role === "company_viewer") {
+        return { ok: false, error: "Akses ditolak." };
+      }
+      persistSnapshot((prev) => ({
+        ...prev,
+        documents: prev.documents.filter(
+          (d) => !(d.id === docId && d.company_id === currentUser.company_id && d.uploaded_side === "PORTAL")
+        ),
+      }));
+      return { ok: true };
+    },
+    [currentUser, persistSnapshot]
+  );
+
+  const submitSubmission = useCallback(
+    async (submissionId: string) => {
+      if (!currentUser || currentUser.role === "company_viewer") {
+        return { ok: false, error: "Peran Viewer tidak dapat mengirim pengajuan." };
+      }
+      const sub = submissions.find((s) => s.id === submissionId);
+      if (!sub) return { ok: false, error: "Pengajuan tidak ditemukan." };
+      if (sub.status !== "DRAF" && sub.status !== "PERLU_PERBAIKAN") {
+        return { ok: false, error: "Pengajuan sudah dikirim sebelumnya." };
+      }
+
+      const certType = getCertificateType(sub.certificate_type_id);
+      if (certType) {
+        const attachedDocs = documents.filter((d) => d.submission_id === submissionId);
+        const missing = certType.required_documents.filter(
+          (req) => req.required && !attachedDocs.some((d) => d.document_key === req.key)
+        );
+        if (missing.length > 0) {
+          return {
+            ok: false,
+            error: `Dokumen wajib belum lengkap: ${missing.map((m) => m.label).join(", ")}`,
+          };
+        }
+      }
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { error } =
+          (await supabase?.rpc("portal_submit_submission", { p_id: submissionId })) ?? {};
+        if (error) return { ok: false, error: error.message };
+      }
+
+      const nowIso = new Date().toISOString();
+      persistSnapshot(
+        (prev) => {
+          const nextCerts = sub.renewal_of_certificate_id
+            ? prev.certificates.map((c) =>
+                c.id === sub.renewal_of_certificate_id
+                  ? {
+                      ...c,
+                      renewal_in_progress: true,
+                      status: "DALAM_PERPANJANGAN" as CertStatus,
+                      updated_at: nowIso,
+                    }
+                  : c
+              )
+            : prev.certificates;
+
+          const companyActiveUsers = prev.users.filter(
+            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+          );
+          const newNotifs: PortalNotification[] = companyActiveUsers.map((u) => ({
+            id: makeId("notif"),
+            audience: "PORTAL",
+            company_id: currentUser.company_id,
+            user_id: u.id,
+            type: "SUBMISSION",
+            title: `Pengajuan ${sub.number} berhasil dikirim ke BKI Komersil`,
+            body: `${certType?.name ?? "Sertifikasi"} — ${sub.object_description ?? ""}`,
+            link: `/submission`,
+            entity: "submissions",
+            entity_id: sub.id,
+            created_at: nowIso,
+            read_at: null,
+          }));
+
+          return {
+            ...prev,
+            certificates: nextCerts,
+            submissions: prev.submissions.map((s) =>
+              s.id === submissionId
+                ? {
+                    ...s,
+                    status: "DIKIRIM",
+                    submitted_at: nowIso,
+                    submitted_by: currentUser.id,
+                    updated_at: nowIso,
+                    version: s.version + 1,
+                  }
+                : s
+            ),
+            notifications: [...newNotifs, ...prev.notifications],
+          };
+        },
+        {
+          flashed: [submissionId, ...(sub.renewal_of_certificate_id ? [sub.renewal_of_certificate_id] : [])],
+          toastTitle: `Pengajuan ${sub.number} terkirim`,
+          toastDesc: "Telah masuk ke antrean Permintaan Masuk staf BKI Komersil secara realtime.",
+        }
+      );
+
+      appendSecurityLog(currentUser.id, "Kirim Submission", `${sub.number} (${sub.type})`);
+      return { ok: true };
+    },
+    [
+      appendSecurityLog,
+      currentUser,
+      documents,
+      getCertificateType,
+      isSupabaseMode,
+      persistSnapshot,
+      submissions,
+    ]
+  );
+
+  // ===== Notifikasi =====
+  const markNotificationRead = useCallback(
+    async (notifId: string) => {
+      if (!currentUser) return;
+      const nowIso = new Date().toISOString();
+      const target = notifications.find((n) => n.id === notifId);
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        await supabase?.from("notifications").update({ read_at: nowIso }).eq("id", notifId);
+      }
+      persistSnapshot((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === notifId && n.user_id === currentUser.id ? { ...n, read_at: n.read_at ?? nowIso } : n
+        ),
+        reminders:
+          target?.entity === "certificates" && target.entity_id
+            ? prev.reminders.map((r) =>
+                r.certificate_id === target.entity_id && !r.read_at ? { ...r, read_at: nowIso } : r
+              )
+            : prev.reminders,
+      }));
+    },
+    [currentUser, isSupabaseMode, notifications, persistSnapshot]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!currentUser) return;
+    const nowIso = new Date().toISOString();
+    if (isSupabaseMode) {
+      const supabase = getSupabaseBrowserClient();
+      await supabase
+        ?.from("notifications")
+        .update({ read_at: nowIso })
+        .eq("user_id", currentUser.id)
+        .is("read_at", null);
+    }
+    persistSnapshot((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.user_id === currentUser.id && !n.read_at ? { ...n, read_at: nowIso } : n
+      ),
+    }));
+  }, [currentUser, isSupabaseMode, persistSnapshot]);
+
+  const refreshData = useCallback(async () => {
+    setConnectionState("reconnecting");
+    try {
+      const raw = localStorage.getItem(STORAGE_DB_KEY);
+      if (raw) {
+        setDb(JSON.parse(raw) as LocalDatabaseSnapshot);
+      }
+    } catch {
+      // ignore
+    }
+    setPendingExternalUpdate(false);
+    window.setTimeout(() => setConnectionState(navigator.onLine ? "live" : "offline"), 400);
+  }, []);
+
+  // ===== Simulasi Realtime Staf Internal BKI (Untuk Verifikasi Kriteria 12.2, 12.3, 12.7) =====
+  const simulateStaffUpdateValidity = useCallback(
+    (certId?: string) => {
+      if (!currentUser || !db) return;
+      const target =
+        certificates.find((c) => c.id === certId) ??
+        certificates.find((c) => c.status === "AKAN_JATUH_TEMPO" || c.status === "KEDALUWARSA") ??
+        certificates[0];
+      if (!target) return;
+
+      const newValidUntil = addMonthsYmd(todayWib, 12);
+      const certType = getCertificateType(target.certificate_type_id);
+      const nextStatus = computeExpectedCertStatus(
+        { ...target, valid_until: newValidUntil, renewal_in_progress: false },
+        certType?.expiring_threshold_days ?? 90,
+        todayWib
+      );
+      const nowIso = new Date().toISOString();
+
+      persistSnapshot(
+        (prev) => {
+          const companyUsersList = prev.users.filter(
+            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+          );
+          const newNotifs: PortalNotification[] = companyUsersList.map((u) => ({
+            id: makeId("notif"),
+            audience: "PORTAL",
+            company_id: currentUser.company_id,
+            user_id: u.id,
+            type: "SERTIFIKAT",
+            title: "Data sertifikat diperbarui oleh staf BKI",
+            body: `${target.certificate_number} kini berlaku s.d. ${formatDateId(newValidUntil)} (${nextStatus}).`,
+            link: `/sertifikat/${target.id}`,
+            entity: "certificates",
+            entity_id: target.id,
+            created_at: nowIso,
+            read_at: null,
+          }));
+          return {
+            ...prev,
+            certificates: prev.certificates.map((c) =>
+              c.id === target.id
+                ? {
+                    ...c,
+                    valid_until: newValidUntil,
+                    renewal_in_progress: false,
+                    status: nextStatus,
+                    updated_at: nowIso,
+                    version: c.version + 1,
+                  }
+                : c
+            ),
+            notifications: [...newNotifs, ...prev.notifications],
+          };
+        },
+        {
+          flashed: [target.id],
+          toastTitle: "Pembaruan Realtime (< 1 dtk)",
+          toastDesc: `Masa berlaku ${target.certificate_number} diperbarui menjadi ${formatDateId(newValidUntil)}.`,
+        }
+      );
+      notifyToast({
+        title: "Pembaruan Realtime dari Staf BKI",
+        description: `${target.certificate_number} kini berstatus ${nextStatus} (s.d. ${formatDateId(newValidUntil)}).`,
+        tone: "success",
+      });
+    },
+    [certificates, currentUser, db, getCertificateType, notifyToast, persistSnapshot, todayWib]
+  );
+
+  const simulateIncomingReminderH30 = useCallback(
+    (certId?: string) => {
+      if (!currentUser) return;
+      const target =
+        certificates.find((c) => c.id === certId) ??
+        certificates.find((c) => c.status === "AKAN_JATUH_TEMPO") ??
+        certificates[0];
+      if (!target) return;
+
+      const certType = getCertificateType(target.certificate_type_id);
+      const nowIso = new Date().toISOString();
+      const remId = makeId("rem");
+
+      persistSnapshot(
+        (prev) => {
+          const companyUsersList = prev.users.filter(
+            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+          );
+          const newNotifs: PortalNotification[] = companyUsersList.map((u) => ({
+            id: makeId("notif"),
+            audience: "PORTAL",
+            company_id: currentUser.company_id,
+            user_id: u.id,
+            type: "REMINDER",
+            title: `Pengingat H-30: ${certType?.name ?? "Sertifikat"}`,
+            body: `Nomor ${target.certificate_number} akan berakhir pada ${formatDateId(target.valid_until)}.`,
+            link: `/sertifikat/${target.id}`,
+            entity: "certificates",
+            entity_id: target.id,
+            created_at: nowIso,
+            read_at: null,
+          }));
+          return {
+            ...prev,
+            reminders: [
+              {
+                id: remId,
+                certificate_id: target.id,
+                company_id: currentUser.company_id,
+                offset_days: -30,
+                channel: "INAPP",
+                scheduled_at: nowIso,
+                sent_at: nowIso,
+                read_at: null,
+                status: "TERKIRIM",
+                subject: `Pengingat H-30: ${target.certificate_number}`,
+                rendered_body: `Sertifikat ${target.certificate_number} akan berakhir pada ${formatDateId(target.valid_until)}.`,
+              },
+              ...prev.reminders,
+            ],
+            notifications: [...newNotifs, ...prev.notifications],
+          };
+        },
+        {
+          flashed: [target.id],
+          toastTitle: "Reminder H-30 Masuk",
+          toastDesc: `${target.certificate_number} tercatat di timeline & lonceng notifikasi.`,
+        }
+      );
+      notifyToast({
+        title: `Pengingat H-30 · ${target.certificate_number}`,
+        description: "Tercatat otomatis pada Timeline Sertifikat dan lonceng Notifikasi.",
+        tone: "warning",
+      });
+    },
+    [certificates, currentUser, getCertificateType, notifyToast, persistSnapshot]
+  );
+
+  const simulateAdvanceActiveOrder = useCallback(
+    (orderId?: string) => {
+      if (!currentUser) return;
+      const targetOrder =
+        orders.find((o) => o.id === orderId) ??
+        orders.find((o) => o.status !== "SELESAI" && o.status !== "DIBATALKAN");
+      if (!targetOrder) {
+        notifyToast({
+          title: "Tidak ada order berjalan",
+          description: "Semua order saat ini sudah berstatus Selesai.",
+          tone: "info",
+        });
+        return;
+      }
+
+      const flow: OrderStatus[] = [
+        "DITERIMA",
+        "PENJADWALAN",
+        "PEMERIKSAAN",
+        "PENERBITAN",
+        "SELESAI",
+      ];
+      const idx = flow.indexOf(targetOrder.status);
+      const nextStatus = flow[Math.min(flow.length - 1, idx + 1)];
+      const nowIso = new Date().toISOString();
+
+      persistSnapshot(
+        (prev) => {
+          const sub = prev.submissions.find((s) => s.id === targetOrder.submission_id);
+          const certType = prev.certificateTypes.find(
+            (t) => t.id === targetOrder.certificate_type_id
+          );
+          let nextCerts = [...prev.certificates];
+          let nextDocs = [...prev.documents];
+          let resultingCertId = targetOrder.resulting_certificate_id;
+
+          // Kriteria 12.7: Saat order SELESAI, sertifikat baru terbit otomatis & sertifikat lama -> DIPERPANJANG
+          if (nextStatus === "SELESAI" && !resultingCertId) {
+            const newCertId = makeId("cert");
+            resultingCertId = newCertId;
+            const validityMonths = certType?.default_validity_months ?? 12;
+            const validUntil = addMonthsYmd(todayWib, validityMonths);
+            const seq = String(prev.certificates.length + 600).padStart(4, "0");
+            const newCertNumber = `BKI-PTK/${certType?.code ?? "KOM"}/${todayWib.slice(0, 4)}/${seq}`;
+
+            const newCert: Certificate = {
+              id: newCertId,
+              company_id: currentUser.company_id,
+              certificate_type_id: targetOrder.certificate_type_id,
+              certificate_number: newCertNumber,
+              object_description: sub?.object_description ?? "Instalasi Terverifikasi BKI Komersil",
+              location: sub?.location ?? company?.city ?? "Pontianak, Kalimantan Barat",
+              issue_date: todayWib,
+              valid_until: validUntil,
+              next_inspection_date: certType?.has_periodic_inspection
+                ? addMonthsYmd(todayWib, certType.inspection_interval_months ?? 12)
+                : null,
+              status: "AKTIF",
+              renewed_from_id: sub?.renewal_of_certificate_id ?? null,
+              superseded_by_id: null,
+              renewal_in_progress: false,
+              revoked_at: null,
+              revoked_reason: null,
+              account_officer_id: AO_HENDRA.id,
+              source: "portal",
+              created_at: nowIso,
+              updated_at: nowIso,
+              version: 1,
+            };
+
+            if (sub?.renewal_of_certificate_id) {
+              nextCerts = nextCerts.map((c) =>
+                c.id === sub.renewal_of_certificate_id
+                  ? {
+                      ...c,
+                      superseded_by_id: newCertId,
+                      renewal_in_progress: false,
+                      status: "DIPERPANJANG" as CertStatus,
+                      updated_at: nowIso,
+                      version: c.version + 1,
+                    }
+                  : c
+              );
+            }
+            nextCerts = [newCert, ...nextCerts];
+            nextDocs = [
+              {
+                id: makeId("doc"),
+                company_id: currentUser.company_id,
+                certificate_id: newCertId,
+                submission_id: targetOrder.submission_id,
+                order_id: targetOrder.id,
+                category: "SERTIFIKAT",
+                file_path: `${currentUser.company_id}/${newCertId}/sertifikat-${seq}.pdf`,
+                file_name: `Sertifikat_${certType?.code ?? "BKI"}_${seq}.pdf`,
+                mime: "application/pdf",
+                size_bytes: 1_540_000,
+                version_no: 1,
+                visible_in_portal: true,
+                uploaded_side: "STAFF",
+                created_at: nowIso,
+              },
+              ...nextDocs,
+            ];
+          }
+
+          const maxHistId = prev.orderHistory.reduce((m, h) => Math.max(m, h.id), 0);
+          const histNote =
+            nextStatus === "SELESAI"
+              ? "Sertifikat baru resmi diterbitkan dan sertifikat lama ditandai Diperpanjang."
+              : `Tahap order diperbarui oleh staf BKI Komersil ke ${nextStatus}.`;
+
+          const companyUsersList = prev.users.filter(
+            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+          );
+          const newNotifs: PortalNotification[] = companyUsersList.map((u) => ({
+            id: makeId("notif"),
+            audience: "PORTAL",
+            company_id: currentUser.company_id,
+            user_id: u.id,
+            type: "ORDER",
+            title: `Order ${targetOrder.number}: ${nextStatus}`,
+            body: histNote,
+            link: `/order`,
+            entity: "orders",
+            entity_id: targetOrder.id,
+            created_at: nowIso,
+            read_at: null,
+          }));
+
+          return {
+            ...prev,
+            certificates: nextCerts,
+            documents: nextDocs,
+            orders: prev.orders.map((o) =>
+              o.id === targetOrder.id
+                ? {
+                    ...o,
+                    status: nextStatus,
+                    resulting_certificate_id: resultingCertId,
+                    completed_at: nextStatus === "SELESAI" ? nowIso : o.completed_at,
+                    updated_at: nowIso,
+                    version: o.version + 1,
+                  }
+                : o
+            ),
+            orderHistory: [
+              ...prev.orderHistory,
+              {
+                id: maxHistId + 1,
+                order_id: targetOrder.id,
+                from_status: targetOrder.status,
+                to_status: nextStatus,
+                note: histNote,
+                visible_in_portal: true,
+                changed_at: nowIso,
+              },
+            ],
+            notifications: [...newNotifs, ...prev.notifications],
+          };
+        },
+        {
+          flashed: [targetOrder.id],
+          toastTitle: `Order ${targetOrder.number} → ${nextStatus}`,
+          toastDesc:
+            nextStatus === "SELESAI"
+              ? "Sertifikat baru telah terbit di My Sertifikat!"
+              : "Riwayat status order diperbarui realtime.",
+        }
+      );
+
+      notifyToast({
+        title: `Order ${targetOrder.number} → ${nextStatus}`,
+        description:
+          nextStatus === "SELESAI"
+            ? "Sertifikat baru otomatis tersedia di My Sertifikat & sertifikat asal berstatus Diperpanjang."
+            : "Perubahan status order diterima secara realtime.",
+        tone: nextStatus === "SELESAI" ? "success" : "info",
+      });
+    },
+    [company?.city, currentUser, notifyToast, orders, persistSnapshot, todayWib]
+  );
+
+  const value = useMemo<PortalContextValue>(
+    () => ({
+      ready,
+      isSupabaseMode,
+      todayWib,
+      nowMs,
+      currentUser,
+      company,
+      companyUsers,
+      certificateTypes,
+      certificates,
+      documents,
+      reminders,
+      submissions,
+      orders,
+      orderHistory,
+      notifications,
+      unreadNotifCount,
+      changeRequests,
+      securityLogs,
+      connectionState,
+      flashedIds,
+      pendingExternalUpdate,
+      applyPendingExternalUpdate,
+      setFormEditing,
+      notifyToast,
+      login,
+      logout,
+      acceptInvitation,
+      getInvitationPreview,
+      requestPasswordReset,
+      completePasswordReset,
+      changePassword,
+      toggleMfa,
+      getCertificateType,
+      canRequestRenewal,
+      createSignedDocumentUrl,
+      updatePicContactWithOtp,
+      proposeCompanyLegalChange,
+      updateReminderPreferences,
+      inviteCompanyUser,
+      updateCompanyUserRole,
+      toggleCompanyUserStatus,
+      saveSubmissionDraft,
+      uploadSubmissionDocument,
+      removeSubmissionDocument,
+      submitSubmission,
+      markNotificationRead,
+      markAllNotificationsRead,
+      refreshData,
+      simulateStaffUpdateValidity,
+      simulateIncomingReminderH30,
+      simulateAdvanceActiveOrder,
+    }),
+    [
+      ready,
+      isSupabaseMode,
+      todayWib,
+      nowMs,
+      currentUser,
+      company,
+      companyUsers,
+      certificateTypes,
+      certificates,
+      documents,
+      reminders,
+      submissions,
+      orders,
+      orderHistory,
+      notifications,
+      unreadNotifCount,
+      changeRequests,
+      securityLogs,
+      connectionState,
+      flashedIds,
+      pendingExternalUpdate,
+      applyPendingExternalUpdate,
+      setFormEditing,
+      notifyToast,
+      login,
+      logout,
+      acceptInvitation,
+      getInvitationPreview,
+      requestPasswordReset,
+      completePasswordReset,
+      changePassword,
+      toggleMfa,
+      getCertificateType,
+      canRequestRenewal,
+      createSignedDocumentUrl,
+      updatePicContactWithOtp,
+      proposeCompanyLegalChange,
+      updateReminderPreferences,
+      inviteCompanyUser,
+      updateCompanyUserRole,
+      toggleCompanyUserStatus,
+      saveSubmissionDraft,
+      uploadSubmissionDocument,
+      removeSubmissionDocument,
+      submitSubmission,
+      markNotificationRead,
+      markAllNotificationsRead,
+      refreshData,
+      simulateStaffUpdateValidity,
+      simulateIncomingReminderH30,
+      simulateAdvanceActiveOrder,
+    ]
+  );
+
+  return (
+    <PortalContext.Provider value={value}>
+      {children}
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
+    </PortalContext.Provider>
+  );
+}
+
+export function usePortal(): PortalContextValue {
+  const ctx = useContext(PortalContext);
+  if (!ctx) {
+    throw new Error("usePortal harus dipanggil di dalam <PortalProvider>.");
+  }
+  return ctx;
+}

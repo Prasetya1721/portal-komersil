@@ -1,19 +1,44 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import { PortalProvider } from "@/lib/portal-context";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+const inter = Inter({
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-inter",
+});
 
 export const metadata: Metadata = {
-  title: "CertTrack · BKI Komersil",
-  description: "Portal customer pemantauan sertifikat BKI Komersil Pontianak",
+  title: {
+    template: "%s · CertTrack BKI Komersil",
+    default: "CertTrack · BKI Komersil Pontianak",
+  },
+  description:
+    "Portal customer BKI Cabang Komersil Pontianak untuk pemantauan sertifikat secara realtime, pengingat jatuh tempo, dokumen resmi, dan pengajuan perpanjangan.",
+  manifest: "/manifest.json",
+  icons: {
+    icon: "/brand/bki-mark.svg",
+    apple: "/brand/bki-mark.svg",
+  },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#0A2540",
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
     <html lang="id" className={inter.variable}>
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="antialiased">
+        <PortalProvider>{children}</PortalProvider>
+      </body>
     </html>
   );
 }
-

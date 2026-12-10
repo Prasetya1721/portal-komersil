@@ -1,50 +1,35 @@
-# Portal Customer BKI Komersil
+# CertTrack Portal — BKI Cabang Komersil Pontianak
 
-Portal pemantauan sertifikat untuk customer BKI Komersil Pontianak. Next.js 16 + Tailwind 4 + Supabase.
+Portal web customer perusahaan untuk memantau seluruh sertifikat **BKI Komersil Pontianak** secara realtime, menerima peringatan jatuh tempo, mengunduh dokumen resmi melalui *signed URL*, serta mengajukan sertifikasi baru atau perpanjangan (*Submission* & *My Order*).
 
-## Demo mode
+> **Cakupan:** Melayani sertifikasi komersil perusahaan (K3, Penangkal Petir, Bejana Tekan & Tangki Timbun, Instalasi Listrik Industri, Pesawat Angkat & Angkut, dsb.). **Bukan** portal BKI Kelas.
 
-Belum ada Supabase credentials? Portal jalan dengan data in-memory (`lib/store.ts`):
+## Fitur Utama (PRD-2 P0 & P1)
+
+- **Autentikasi & Keamanan (P0):** Login undangan sekali pakai (masa berlaku 7 hari), lupa/atur ulang kata sandi, penguncian 15 menit setelah percobaan gagal berulang, sesi otomatis berakhir setelah 30 menit tidak aktif, MFA TOTP opsional, serta gerbang kata sandi portal opsional (`PORTAL_ACCESS_PASSWORD`).
+- **Dashboard (P0):** 4 kartu KPI interaktif, daftar **Perlu Perhatian** dengan penghitung mundur WIB & tombol *Ajukan Perpanjangan*, grafik jatuh tempo 12 bulan ke depan beserta tabel alternatif aksesibel, ringkasan order berjalan, dan notifikasi terbaru.
+- **My Company (P0):** Profil perusahaan, kontak Account Officer BKI, perubahan kontak PIC dengan verifikasi OTP 6 digit, usulan perubahan data legal, preferensi reminder (Email, WhatsApp, In-App + maks. 5 email tambahan), dan pengelolaan pengguna perusahaan (`Admin Perusahaan`, `Staf`, `Viewer`).
+- **My Sertifikat (P0):** Pencarian, filter multi-kriteria, pengurutan default jatuh tempo terdekat, paginasi, ekspor Excel (CSV) & PDF A4 resmi, halaman detail (Data, Dokumen, Timeline, rantai perpanjangan sertifikat lama/pengganti).
+- **My Dokumen (P0):** Pusat dokumen `visible_in_portal = true` dan lampiran customer, pratinjau PDF di browser, dan unduhan via *signed URL* ≤ 5 menit.
+- **Notifikasi & Realtime (P0):** Lonceng unread realtime, indikator koneksi (`Live` / `Menyambung ulang…` / `Offline`), perlindungan formulir dari penimpaan data eksternal, dan *Simulasi Realtime Staf BKI* pada mode pratinjau lokal.
+- **Submission 4 Langkah (P1):** Diawali pemilihan **Jenis Sertifikasi** → Formulir Teknis Dinamis → Unggah Dokumen Wajib (PDF/JPG/PNG ≤ 20 MB) → Tinjau & Kirim, simpan draf otomatis, serta alur *Perlu Perbaikan* tanpa membuat pengajuan baru.
+- **My Order (P1):** Pelacakan 5 tahap order (*Diterima → Penjadwalan → Pemeriksaan → Penerbitan → Selesai*), jadwal inspektur, dan penerbitan sertifikat pengganti otomatis.
+
+## Menjalankan Lokal
 
 ```bash
 npm install
 npm run dev
 ```
 
-Buka `http://localhost:3000` — redirect ke `/dashboard`. Klik **Masuk** di `/login` juga masuk tanpa kredensial. Data reset saat server restart.
+Buka `http://localhost:3000`.
 
-## Supabase
+### Mode Pratinjau Interaktif (Tanpa Supabase)
+Jika `NEXT_PUBLIC_SUPABASE_URL` belum diisi, portal berjalan dalam mode interaktif multi-perusahaan penuh (tersimpan di browser + sinkronisasi realtime lintas tab via `BroadcastChannel`):
+- **Admin Perusahaan:** `admin@sawitborneo.co.id` / `BkiPortal#2026!`
+- **Staf:** `staf@sawitborneo.co.id` / `BkiPortal#2026!`
+- **Viewer:** `viewer@sawitborneo.co.id` / `BkiPortal#2026!`
+- **Perusahaan B (Uji Isolasi Tenant):** `admin@khatulistiwaenergi.co.id` / `BkiPortal#2026!`
 
-Salin `.env.example` ke `.env.local`, isi URL + anon key + service role key. Setelah itu auth di `/login` memakai `signInWithPassword`, dan `proxy.ts` memblokir route privat untuk user belum login.
-
-Belum ada: migration SQL, RLS, seed, realtime, wiring query Supabase menggantikan `lib/store.ts`.
-
-## Scripts
-
-- `npm run dev` — dev server
-- `npm run build` — production build (Turbopack + Cache Components)
-- `npm run lint` — ESLint
-- `npx tsc --noEmit` — cek TypeScript
-
-## Halaman
-
-| Route | Status |
-|---|---|
-| `/dashboard` | Ringkasan + perlu perhatian |
-| `/company` | Profil perusahaan |
-| `/sertifikat`, `/sertifikat/[id]` | Daftar + detail |
-| `/dokumen` | Daftar dokumen |
-| `/notifikasi` | Daftar notifikasi + badge belum dibaca |
-| `/profil` | Akun + keamanan (tampilan) |
-| `/submission` | Placeholder (P1) |
-| `/login`, `/reset` | Auth UI + Supabase |
-
-## Catatan implementasi
-
-- `proxy.ts` (bukan `middleware.ts`) — konvensi Next 16.
-- `app/sertifikat/[id]/page.tsx` pakai `params: Promise<...>` dan `instant = false` untuk prerender dinamis.
-- `export const dynamic = "force-dynamic"` tidak kompatibel dengan `cacheComponents: true`.
-- Warna status: hijau=Aktif, kuning=Akan Jatuh Tempo, merah=Kedaluwarsa, biru=Dalam Perpanjangan, abu=Diperpanjang/Dicabut.
-
-Bagian dari IDSurvey dan Danantara · PT Biro Klasifikasi Indonesia (Persero).
-
+### Mode Produksi / Supabase
+Salin `.env.example` menjadi `.env.local`, jalankan migrasi SQL dari `database.md`, lalu isi `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_ANON_KEY`.

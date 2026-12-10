@@ -1,0 +1,20 @@
+{
+  "name": "CertTrack · BKI Komersil Pontianak",
+  "short_name": "CertTrack BKI",
+  "description": "Portal customer pemantauan sertifikat BKI Komersil Cabang Pontianak secara realtime.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0A2540",
+  "theme_color": "#0A2540",
+  "lang": "id-ID",
+  "icons": [
+    {
+      "src": "/brand/bki-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
