@@ -18,8 +18,8 @@ export const metadata: Metadata = {
     "Portal customer BKI Cabang Komersil Pontianak untuk pemantauan sertifikat secara realtime, pengingat jatuh tempo, dokumen resmi, dan pengajuan perpanjangan.",
   manifest: "/manifest.json",
   icons: {
-    icon: "/brand/bki-mark.svg",
-    apple: "/brand/bki-mark.svg",
+    icon: "/bki-logo.svg",
+    apple: "/bki-logo.svg",
   },
 };
 

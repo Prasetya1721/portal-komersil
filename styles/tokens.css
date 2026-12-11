@@ -1,9 +1,9 @@
 :root {
-  /* merek (placeholder awal — kalibrasi dengan SVG resmi BKI / IDSurvey / Danantara) */
+  /* merek (terkalibrasi dari SVG resmi BKI #0A436A & IDSurvey #143D75) */
   --brand-navy-900: #0A2540;
   --brand-navy-800: #0D3159;
-  --brand-blue-700: #0B4A9E;
-  --brand-blue-600: #145DBF;
+  --brand-blue-700: #0A436A;
+  --brand-blue-600: #143D75;
   --brand-blue-500: #2A7BDB;
   --brand-blue-100: #E3EEFB;
   --brand-blue-50: #F2F7FD;
