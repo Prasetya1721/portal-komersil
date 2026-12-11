@@ -1,12 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import {
+  DEV_SESSION_COOKIE,
+  sanitizeDevNextPath,
+  verifyDevSessionToken,
+} from "@/lib/dev-auth";
+import {
   PORTAL_GATE_COOKIE,
   isPortalGateEnabled,
   sanitizeNextPath,
   verifyPortalGateToken,
 } from "@/lib/portal-gate";
-import { hasSupabaseConfig } from "@/lib/supabase/client";
+import {
+  getEffectiveSupabaseCredentials,
+  getPublicRuntimeConfig,
+} from "@/lib/runtime-config";
 
 const PUBLIC_AUTH_PATHS = [
   "/login",
@@ -14,6 +22,7 @@ const PUBLIC_AUTH_PATHS = [
   "/atur-ulang-kata-sandi",
   "/terima-undangan",
   "/akses",
+  "/pemeliharaan",
 ];
 
 function applySecurityHeaders(res: NextResponse): NextResponse {
@@ -30,8 +39,79 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
+  // Endpoint runtime publik non-rahasia (dipakai klien untuk sinkronisasi pengaturan dev)
+  if (pathname === "/api/portal-runtime") {
+    return applySecurityHeaders(NextResponse.next());
+  }
+
+  const devToken = request.cookies.get(DEV_SESSION_COOKIE)?.value;
+  const devSession = await verifyDevSessionToken(devToken);
+  const hasDevSession = devSession.valid;
+
+  // 0. Rute khusus Developer (/dev, /dev/login, /api/dev/*) — terpisah dari akun demo & portal customer
+  if (pathname.startsWith("/dev") || pathname.startsWith("/api/dev")) {
+    if (pathname.startsWith("/api/dev/auth")) {
+      return applySecurityHeaders(NextResponse.next());
+    }
+
+    if (pathname.startsWith("/api/dev/")) {
+      if (!hasDevSession) {
+        return applySecurityHeaders(
+          NextResponse.json(
+            { error: "Akses developer diperlukan. Silakan masuk di /dev/login." },
+            { status: 401 }
+          )
+        );
+      }
+      return applySecurityHeaders(NextResponse.next());
+    }
+
+    if (pathname.startsWith("/dev/login")) {
+      if (hasDevSession) {
+        const target = sanitizeDevNextPath(request.nextUrl.searchParams.get("next"));
+        return applySecurityHeaders(NextResponse.redirect(new URL(target, request.url)));
+      }
+      return applySecurityHeaders(NextResponse.next());
+    }
+
+    if (!hasDevSession) {
+      const loginUrl = request.nextUrl.clone();
+      loginUrl.pathname = "/dev/login";
+      const target = `${pathname}${search}`;
+      loginUrl.search = target && target !== "/dev" ? `?next=${encodeURIComponent(target)}` : "";
+      return applySecurityHeaders(NextResponse.redirect(loginUrl));
+    }
+
+    return applySecurityHeaders(NextResponse.next());
+  }
+
+  // 0.5 Mode Pemeliharaan Web (dapat diatur dev dari /dev; sesi dev tetap dapat meninjau portal)
+  const runtimeConfig = getPublicRuntimeConfig();
+  if (runtimeConfig.maintenanceMode && !hasDevSession) {
+    if (pathname.startsWith("/api/")) {
+      return applySecurityHeaders(
+        NextResponse.json(
+          { error: runtimeConfig.maintenanceMessage },
+          { status: 503 }
+        )
+      );
+    }
+    if (!pathname.startsWith("/pemeliharaan") && pathname !== "/manifest.json") {
+      return applySecurityHeaders(
+        NextResponse.redirect(new URL("/pemeliharaan", request.url))
+      );
+    }
+    return applySecurityHeaders(NextResponse.next());
+  }
+
+  if (!runtimeConfig.maintenanceMode && pathname.startsWith("/pemeliharaan")) {
+    return applySecurityHeaders(
+      NextResponse.redirect(new URL("/dashboard", request.url))
+    );
+  }
+
   // 1. Gerbang kata sandi portal opsional (jika PORTAL_ACCESS_PASSWORD disetel)
-  if (isPortalGateEnabled()) {
+  if (isPortalGateEnabled() && !hasDevSession) {
     const isGateExempt =
       pathname.startsWith("/akses") ||
       pathname === "/api/portal-gate" ||
@@ -63,9 +143,10 @@ export async function proxy(request: NextRequest) {
   }
 
   const isPublic = PUBLIC_AUTH_PATHS.some((p) => pathname.startsWith(p));
+  const { url, anonKey, hasValid, effectiveSource } = getEffectiveSupabaseCredentials();
 
-  // 2. Jika Supabase belum dikonfigurasi (mode interaktif lokal), izinkan navigasi klien
-  if (!hasSupabaseConfig()) {
+  // 2. Mode interaktif lokal (jika Supabase belum dikonfigurasi atau mode dipaksa lokal)
+  if (effectiveSource !== "supabase" || !hasValid) {
     if (pathname === "/") {
       return applySecurityHeaders(
         NextResponse.redirect(new URL("/dashboard", request.url))
@@ -76,24 +157,20 @@ export async function proxy(request: NextRequest) {
 
   // 3. Mode Supabase penuh: segarkan sesi pengguna
   let supabaseResponse = NextResponse.next({ request });
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
+  const supabase = createServerClient(url, anonKey, {
+    cookies: {
+      getAll() {
+        return request.cookies.getAll();
       },
-    }
-  );
+      setAll(cookiesToSet) {
+        cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+        supabaseResponse = NextResponse.next({ request });
+        cookiesToSet.forEach(({ name, value, options }) =>
+          supabaseResponse.cookies.set(name, value, options)
+        );
+      },
+    },
+  });
 
   const {
     data: { user },

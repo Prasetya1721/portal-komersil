@@ -183,6 +183,15 @@ function LoginFormPanel() {
           cs@bki.co.id
         </a>
       </p>
+
+      <div className="mt-4 border-t border-gray-200/80 pt-3 text-center">
+        <Link
+          href="/dev/login"
+          className="text-[11px] font-medium text-gray-500 hover:text-gray-800 hover:underline"
+        >
+          Akses Pengembang &amp; Pemeliharaan Sistem (Dev)
+        </Link>
+      </div>
     </div>
   );
 }

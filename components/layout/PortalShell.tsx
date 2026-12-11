@@ -52,6 +52,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const {
     ready,
     isSupabaseMode,
+    announcementBanner,
+    maintenanceMode,
     currentUser,
     company,
     notifications,
@@ -414,6 +416,34 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           </div>
         </nav>
       </header>
+
+      {/* Banner Pengumuman / Mode Pemeliharaan (diatur melalui Konsol Dev) */}
+      {maintenanceMode && (
+        <div
+          role="status"
+          className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-900 no-print"
+        >
+          <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2">
+            <span className="font-medium">
+              Mode Pemeliharaan sedang aktif (pratinjau sesi Developer). Customer diarahkan ke halaman pemeliharaan.
+            </span>
+            <Link href="/dev" className="font-semibold underline hover:text-amber-950">
+              Buka Konsol Dev
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {announcementBanner && (
+        <div
+          role="status"
+          className="border-b border-sky-200 bg-[var(--brand-blue-50)] px-4 py-2 text-xs text-[var(--brand-navy-900)] no-print"
+        >
+          <div className="mx-auto max-w-[1200px] font-medium">
+            {announcementBanner}
+          </div>
+        </div>
+      )}
 
       {/* Banner Offline Ramah (PRD 9) */}
       {connectionState === "offline" && (

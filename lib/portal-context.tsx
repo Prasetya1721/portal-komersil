@@ -36,7 +36,11 @@ import {
   computeExpectedCertStatus,
   type LocalDatabaseSnapshot,
 } from "@/lib/seed-data";
-import { getSupabaseBrowserClient, hasSupabaseConfig } from "@/lib/supabase/client";
+import {
+  getSupabaseBrowserClient,
+  hasSupabaseConfig,
+  setRuntimeSupabaseConfig,
+} from "@/lib/supabase/client";
 import {
   addMonthsYmd,
   formatDateId,
@@ -50,7 +54,6 @@ const STORAGE_DB_KEY = "certtrack_portal_db_v1";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit (PRD 6.1)
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 menit (PRD 6.1)
 const MAX_FAILED_LOGINS = 5;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB (PRD 6.7)
@@ -81,9 +84,28 @@ interface SignedUrlResult {
   mime: string;
 }
 
+export interface ClientRuntimeConfig {
+  dataSourceMode: "auto" | "supabase" | "local";
+  effectiveSource: "supabase" | "local";
+  hasValidSupabase: boolean;
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  realtimeEnabled: boolean;
+  realtimePollIntervalSec: number;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  announcementBanner: string;
+  idleTimeoutMinutes: number;
+  updatedAt: string | null;
+}
+
 interface PortalContextValue {
   ready: boolean;
   isSupabaseMode: boolean;
+  runtimeConfig: ClientRuntimeConfig | null;
+  announcementBanner: string;
+  maintenanceMode: boolean;
+  reloadRuntimeConfig: () => Promise<void>;
   todayWib: string;
   nowMs: number;
   currentUser: PortalUser | null;
@@ -197,7 +219,11 @@ function makeId(prefix: string): string {
 
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const isSupabaseMode = hasSupabaseConfig();
+
+  const [runtimeConfig, setRuntimeConfig] = useState<ClientRuntimeConfig | null>(null);
+  const isSupabaseMode = runtimeConfig
+    ? runtimeConfig.effectiveSource === "supabase"
+    : hasSupabaseConfig();
 
   const [ready, setReady] = useState(false);
   const [nowMs, setNowMs] = useState<number>(1796947200000); // Diperbarui saat mount di browser
@@ -211,6 +237,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const deferredSnapshotRef = useRef<LocalDatabaseSnapshot | null>(null);
+  const pendingSupabaseReloadRef = useRef(false);
   const activeFormsRef = useRef<number>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
@@ -277,64 +304,294 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [todayWib, triggerFlash]
   );
 
-  // Muat state awal di browser (menghindari Date.now() saat prerender SSR)
+  const loadLocalSnapshot = useCallback((currentWib: string) => {
+    let loadedDb: LocalDatabaseSnapshot | null = null;
+    try {
+      const raw = localStorage.getItem(STORAGE_DB_KEY);
+      if (raw) {
+        loadedDb = JSON.parse(raw) as LocalDatabaseSnapshot;
+      }
+    } catch {
+      loadedDb = null;
+    }
+
+    if (!loadedDb) {
+      loadedDb = buildInitialSeedSnapshot(currentWib);
+      try {
+        localStorage.setItem(STORAGE_DB_KEY, JSON.stringify(loadedDb));
+      } catch {
+        // ignore
+      }
+    } else {
+      const tMap = new Map(loadedDb.certificateTypes.map((t) => [t.id, t]));
+      loadedDb = {
+        ...loadedDb,
+        certificates: loadedDb.certificates.map((c) => ({
+          ...c,
+          status: computeExpectedCertStatus(
+            c,
+            tMap.get(c.certificate_type_id)?.expiring_threshold_days ?? 90,
+            currentWib
+          ),
+        })),
+      };
+    }
+
+    const storedUid = localStorage.getItem(STORAGE_USER_KEY) || "pu-a-admin";
+    setDb(loadedDb);
+    setActiveUserId(storedUid === "NONE" ? null : storedUid);
+    setConnectionState(navigator.onLine ? "live" : "offline");
+
+    if (storedUid && storedUid !== "NONE") {
+      fetch("/api/demo-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: storedUid }),
+      }).catch(() => undefined);
+    }
+  }, []);
+
+  const loadSupabaseSnapshot = useCallback(async (silent = false): Promise<boolean> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return false;
+    if (!silent) setConnectionState("reconnecting");
+
+    const {
+      data: { user },
+      error: userErr,
+    } = await supabase.auth.getUser();
+
+    if (userErr || !user) {
+      setActiveUserId(null);
+      setDb(null);
+      setConnectionState(navigator.onLine ? "live" : "offline");
+      return false;
+    }
+
+    const { data: myProfile, error: profErr } = await supabase
+      .from("portal_users")
+      .select("*")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (profErr || !myProfile) {
+      setActiveUserId(null);
+      setDb(null);
+      setConnectionState(navigator.onLine ? "live" : "offline");
+      return false;
+    }
+
+    const companyId = String(myProfile.company_id);
+
+    const [
+      compRes,
+      usersRes,
+      typesRes,
+      certsRes,
+      docsRes,
+      remRes,
+      subsRes,
+      ordersRes,
+      notifRes,
+      ccrRes,
+    ] = await Promise.all([
+      supabase.from("companies").select("*").eq("id", companyId).maybeSingle(),
+      supabase.from("portal_users").select("*").eq("company_id", companyId),
+      supabase.from("certificate_types").select("*").eq("is_active", true),
+      supabase.from("certificates").select("*").eq("company_id", companyId).is("deleted_at", null),
+      supabase
+        .from("certificate_documents")
+        .select("*")
+        .eq("company_id", companyId)
+        .eq("visible_in_portal", true)
+        .is("deleted_at", null),
+      supabase
+        .from("reminders")
+        .select("*")
+        .eq("company_id", companyId)
+        .eq("status", "TERKIRIM"),
+      supabase.from("submissions").select("*").eq("company_id", companyId),
+      supabase.from("orders").select("*").eq("company_id", companyId),
+      supabase
+        .from("notifications")
+        .select("*")
+        .eq("user_id", String(myProfile.id))
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabase.from("company_change_requests").select("*").eq("company_id", companyId),
+    ]);
+
+    const orderRows = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
+    const orderIds = orderRows.map((o) => String(o.id));
+    const historyRes =
+      orderIds.length > 0
+        ? await supabase
+            .from("order_status_history")
+            .select("*")
+            .in("order_id", orderIds)
+            .eq("visible_in_portal", true)
+        : { data: [] };
+
+    const rawCompany = compRes.data as Record<string, unknown> | null;
+    const mappedCompany: Company[] = rawCompany
+      ? [
+          {
+            id: String(rawCompany.id),
+            code: (rawCompany.code as string | null) ?? null,
+            name: String(rawCompany.name ?? ""),
+            npwp: (rawCompany.npwp as string | null) ?? null,
+            address: (rawCompany.address as string | null) ?? null,
+            city: (rawCompany.city as string | null) ?? null,
+            province: (rawCompany.province as string | null) ?? null,
+            industry: (rawCompany.industry as string | null) ?? null,
+            pic_name: (rawCompany.pic_name as string | null) ?? null,
+            pic_title: (rawCompany.pic_title as string | null) ?? null,
+            pic_email: (rawCompany.pic_email as string | null) ?? null,
+            pic_whatsapp: (rawCompany.pic_whatsapp as string | null) ?? null,
+            backup_pic_name: (rawCompany.backup_pic_name as string | null) ?? null,
+            backup_pic_email: (rawCompany.backup_pic_email as string | null) ?? null,
+            backup_pic_whatsapp: (rawCompany.backup_pic_whatsapp as string | null) ?? null,
+            extra_reminder_emails: Array.isArray(rawCompany.extra_reminder_emails)
+              ? (rawCompany.extra_reminder_emails as string[])
+              : [],
+            reminder_channels: Array.isArray(rawCompany.reminder_channels)
+              ? (rawCompany.reminder_channels as ReminderChannel[])
+              : ["EMAIL", "INAPP"],
+            account_officer_id: (rawCompany.account_officer_id as string | null) ?? null,
+            account_officer: null,
+            status: (rawCompany.status as "aktif" | "nonaktif") ?? "aktif",
+            updated_at: String(rawCompany.updated_at ?? new Date().toISOString()),
+            version: Number(rawCompany.version ?? 1),
+          },
+        ]
+      : [];
+
+    const mappedOrders: Order[] = orderRows.map((o) => ({
+      id: String(o.id),
+      number: (o.number as string | null) ?? null,
+      submission_id: String(o.submission_id),
+      company_id: String(o.company_id),
+      certificate_type_id: String(o.certificate_type_id),
+      status: o.status as OrderStatus,
+      assigned_surveyor_name: (o.assigned_surveyor_name as string | null) ?? null,
+      account_officer_id: (o.account_officer_id as string | null) ?? null,
+      scheduled_at: (o.scheduled_at as string | null) ?? null,
+      resulting_certificate_id: (o.resulting_certificate_id as string | null) ?? null,
+      completed_at: (o.completed_at as string | null) ?? null,
+      created_at: String(o.created_at ?? new Date().toISOString()),
+      updated_at: String(o.updated_at ?? new Date().toISOString()),
+      version: Number(o.version ?? 1),
+    }));
+
+    const snapshot: LocalDatabaseSnapshot = {
+      companies: mappedCompany,
+      users: (usersRes.data ?? []) as PortalUser[],
+      certificateTypes: ((typesRes.data ?? []) as CertificateType[]).map((t) => ({
+        ...t,
+        required_documents: Array.isArray(t.required_documents) ? t.required_documents : [],
+        submission_form_schema: t.submission_form_schema ?? {},
+      })),
+      certificates: (certsRes.data ?? []) as Certificate[],
+      documents: (docsRes.data ?? []) as CertificateDocument[],
+      reminders: (remRes.data ?? []) as PortalReminderLog[],
+      submissions: ((subsRes.data ?? []) as Submission[]).map((s) => ({
+        ...s,
+        form_data: s.form_data ?? {},
+      })),
+      orders: mappedOrders,
+      orderHistory: (historyRes.data ?? []) as OrderStatusHistoryEntry[],
+      notifications: (notifRes.data ?? []) as PortalNotification[],
+      changeRequests: (ccrRes.data ?? []) as CompanyChangeRequest[],
+      securityLogs: {},
+      passwords: {},
+      invitations: [],
+    };
+
+    setDb(snapshot);
+    setActiveUserId(String(myProfile.id));
+    setConnectionState(navigator.onLine ? "live" : "offline");
+    return true;
+  }, []);
+
+  const reloadRuntimeConfig = useCallback(async () => {
+    const currentWib = getTodayWibDateString(Date.now());
+    try {
+      const res = await fetch("/api/portal-runtime", { cache: "no-store" });
+      if (res.ok) {
+        const cfg = (await res.json()) as ClientRuntimeConfig;
+        setRuntimeConfig(cfg);
+        if (cfg.effectiveSource === "supabase" && cfg.supabaseUrl && cfg.supabaseAnonKey) {
+          setRuntimeSupabaseConfig({ url: cfg.supabaseUrl, anonKey: cfg.supabaseAnonKey });
+          await loadSupabaseSnapshot(false);
+        } else {
+          setRuntimeSupabaseConfig(null);
+          loadLocalSnapshot(currentWib);
+        }
+        return;
+      }
+    } catch {
+      // Abaikan jika offline dan gunakan fallback lokal/env
+    }
+    if (hasSupabaseConfig()) {
+      await loadSupabaseSnapshot(false);
+    } else {
+      loadLocalSnapshot(currentWib);
+    }
+  }, [loadLocalSnapshot, loadSupabaseSnapshot]);
+
+  // Muat state awal & konfigurasi runtime dari server di browser
   useEffect(() => {
     let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
+    async function bootstrap() {
       const currentMs = Date.now();
       const currentWib = getTodayWibDateString(currentMs);
+      if (cancelled) return;
       setNowMs(currentMs);
       setTodayWib(currentWib);
 
-      let loadedDb: LocalDatabaseSnapshot | null = null;
+      let loadedRuntime: ClientRuntimeConfig | null = null;
       try {
-        const raw = localStorage.getItem(STORAGE_DB_KEY);
-        if (raw) {
-          loadedDb = JSON.parse(raw) as LocalDatabaseSnapshot;
+        const res = await fetch("/api/portal-runtime", { cache: "no-store" });
+        if (res.ok) {
+          loadedRuntime = (await res.json()) as ClientRuntimeConfig;
         }
       } catch {
-        loadedDb = null;
+        loadedRuntime = null;
       }
 
-      if (!loadedDb) {
-        loadedDb = buildInitialSeedSnapshot(currentWib);
-        try {
-          localStorage.setItem(STORAGE_DB_KEY, JSON.stringify(loadedDb));
-        } catch {
-          // ignore
+      if (cancelled) return;
+      if (loadedRuntime) {
+        setRuntimeConfig(loadedRuntime);
+        if (
+          loadedRuntime.effectiveSource === "supabase" &&
+          loadedRuntime.supabaseUrl &&
+          loadedRuntime.supabaseAnonKey
+        ) {
+          setRuntimeSupabaseConfig({
+            url: loadedRuntime.supabaseUrl,
+            anonKey: loadedRuntime.supabaseAnonKey,
+          });
+        } else {
+          setRuntimeSupabaseConfig(null);
         }
+      }
+
+      const useSupabase = loadedRuntime
+        ? loadedRuntime.effectiveSource === "supabase"
+        : hasSupabaseConfig();
+
+      if (useSupabase) {
+        await loadSupabaseSnapshot(true);
       } else {
-        // Rekalkulasi status sertifikat terhadap tanggal WIB hari ini
-        const tMap = new Map(loadedDb.certificateTypes.map((t) => [t.id, t]));
-        loadedDb = {
-          ...loadedDb,
-          certificates: loadedDb.certificates.map((c) => ({
-            ...c,
-            status: computeExpectedCertStatus(
-              c,
-              tMap.get(c.certificate_type_id)?.expiring_threshold_days ?? 90,
-              currentWib
-            ),
-          })),
-        };
+        loadLocalSnapshot(currentWib);
       }
 
-      const storedUid = localStorage.getItem(STORAGE_USER_KEY) || "pu-a-admin";
-      setDb(loadedDb);
-      setActiveUserId(storedUid === "NONE" ? null : storedUid);
-      setConnectionState(navigator.onLine ? "live" : "offline");
-      setReady(true);
-
-      // Pastikan cookie sesi demo sinkron bila user aktif
-      if (!isSupabaseMode && storedUid && storedUid !== "NONE") {
-        fetch("/api/demo-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userId: storedUid }),
-        }).catch(() => undefined);
+      if (!cancelled) {
+        setReady(true);
       }
-    });
+    }
+
+    void bootstrap();
 
     const clockTimer = window.setInterval(() => {
       const ms = Date.now();
@@ -346,15 +603,19 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       window.clearInterval(clockTimer);
     };
-  }, [isSupabaseMode]);
+  }, [loadLocalSnapshot, loadSupabaseSnapshot]);
 
-  // Sinkronisasi Realtime lintas tab (BroadcastChannel) + Online/Offline + Polling 30 dtk
+  // Sinkronisasi Realtime lintas tab (BroadcastChannel) + Online/Offline + Fallback Polling
   useEffect(() => {
     if (!ready) return;
 
     function handleOnline() {
       setConnectionState("reconnecting");
-      window.setTimeout(() => setConnectionState("live"), 700);
+      if (isSupabaseMode) {
+        void loadSupabaseSnapshot(true);
+      } else {
+        window.setTimeout(() => setConnectionState("live"), 700);
+      }
     }
 
     function handleOffline() {
@@ -364,7 +625,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
-    if (typeof BroadcastChannel !== "undefined") {
+    if (!isSupabaseMode && typeof BroadcastChannel !== "undefined") {
       const bc = new BroadcastChannel(BROADCAST_CHANNEL);
       channelRef.current = bc;
       bc.onmessage = (event) => {
@@ -395,10 +656,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    // Fallback polling 30 detik (PRD 7)
+    const pollMs = Math.max(5, runtimeConfig?.realtimePollIntervalSec ?? 30) * 1000;
     const pollTimer = window.setInterval(() => {
       if (!navigator.onLine) return;
       if (activeFormsRef.current > 0) return;
+      if (isSupabaseMode) {
+        void loadSupabaseSnapshot(true);
+        return;
+      }
       try {
         const raw = localStorage.getItem(STORAGE_DB_KEY);
         if (raw) {
@@ -407,7 +672,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
-    }, 30_000);
+    }, pollMs);
 
     return () => {
       window.removeEventListener("online", handleOnline);
@@ -416,32 +681,75 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       channelRef.current?.close();
       channelRef.current = null;
     };
-  }, [ready, notifyToast, triggerFlash]);
+  }, [
+    isSupabaseMode,
+    loadSupabaseSnapshot,
+    notifyToast,
+    ready,
+    runtimeConfig?.realtimePollIntervalSec,
+    triggerFlash,
+  ]);
 
   // Langganan Supabase Realtime bila konfigurasi Supabase aktif (PRD 7)
   useEffect(() => {
     if (!isSupabaseMode || !ready) return;
+    if (runtimeConfig && !runtimeConfig.realtimeEnabled) return;
     const supabase = getSupabaseBrowserClient();
     const user = db?.users.find((u) => u.id === activeUserId);
     if (!supabase || !user) return;
 
+    const handleRealtimeDbChange = (changedId?: string) => {
+      if (changedId) triggerFlash([changedId]);
+      if (activeFormsRef.current > 0) {
+        pendingSupabaseReloadRef.current = true;
+        setPendingExternalUpdate(true);
+      } else {
+        void loadSupabaseSnapshot(true);
+      }
+    };
+
+    const companyFilter = `company_id=eq.${user.company_id}`;
     const channel = supabase
-      .channel(`company:${user.company_id}`)
+      .channel(`portal-company:${user.company_id}`)
       .on(
         "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "certificates",
-          filter: `company_id=eq.${user.company_id}`,
-        },
-        (payload) => {
-          const changedId = (payload.new as { id?: string })?.id;
-          if (changedId) triggerFlash([changedId]);
-          if (activeFormsRef.current > 0) {
-            setPendingExternalUpdate(true);
-          }
-        }
+        { event: "*", schema: "public", table: "certificates", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "certificate_documents", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "submissions", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "orders", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "reminders", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "company_change_requests", filter: companyFilter },
+        (payload) => handleRealtimeDbChange((payload.new as { id?: string })?.id)
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "companies", filter: `id=eq.${user.company_id}` },
+        () => handleRealtimeDbChange()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "portal_users", filter: companyFilter },
+        () => handleRealtimeDbChange()
       )
       .on(
         "postgres_changes",
@@ -458,6 +766,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             description: row.body ?? undefined,
             tone: "info",
           });
+          handleRealtimeDbChange(row.id);
         }
       )
       .subscribe((status) => {
@@ -470,15 +779,28 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [isSupabaseMode, ready, activeUserId, db?.users, notifyToast, triggerFlash]);
+  }, [
+    activeUserId,
+    db?.users,
+    isSupabaseMode,
+    loadSupabaseSnapshot,
+    notifyToast,
+    ready,
+    runtimeConfig,
+    triggerFlash,
+  ]);
 
   const applyPendingExternalUpdate = useCallback(() => {
     if (deferredSnapshotRef.current) {
       setDb(deferredSnapshotRef.current);
       deferredSnapshotRef.current = null;
     }
+    if (pendingSupabaseReloadRef.current) {
+      pendingSupabaseReloadRef.current = false;
+      void loadSupabaseSnapshot(true);
+    }
     setPendingExternalUpdate(false);
-  }, []);
+  }, [loadSupabaseSnapshot]);
 
   const currentUser = useMemo(() => {
     if (!db || !activeUserId) return null;
@@ -503,12 +825,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [isSupabaseMode, router]
   );
 
-  // Penguncian otomatis sesi setelah 30 menit tidak aktif (PRD 6.1)
+  // Penguncian otomatis sesi setelah idle timeout (bawaan 30 menit, dapat diatur dev)
   useEffect(() => {
     if (!ready || !currentUser) return;
+    const timeoutMs = (runtimeConfig?.idleTimeoutMinutes ?? 30) * 60 * 1000;
     let idleTimer = window.setTimeout(() => {
       void logout(true);
-    }, IDLE_TIMEOUT_MS);
+    }, timeoutMs);
 
     let lastReset = Date.now();
     function resetIdle() {
@@ -518,7 +841,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
         void logout(true);
-      }, IDLE_TIMEOUT_MS);
+      }, timeoutMs);
     }
 
     const events = ["mousemove", "keydown", "click", "touchstart", "scroll"];
@@ -528,7 +851,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(idleTimer);
       events.forEach((ev) => window.removeEventListener(ev, resetIdle));
     };
-  }, [ready, currentUser, logout]);
+  }, [ready, currentUser, logout, runtimeConfig?.idleTimeoutMinutes]);
 
   // ===== Isolasi ketat berdasarkan company_id milik pengguna aktif (RLS kontrak PRD 8) =====
   const myCompanyId = currentUser?.company_id ?? null;
@@ -689,6 +1012,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         }
         delete lockMap[email];
         localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+        const loaded = await loadSupabaseSnapshot(false);
+        if (!loaded) {
+          return {
+            ok: false,
+            error: "Akun belum terdaftar sebagai pengguna portal aktif (portal_users).",
+          };
+        }
         return { ok: true };
       }
 
@@ -750,7 +1080,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: true };
     },
-    [db, isSupabaseMode, persistSnapshot, todayWib]
+    [db, isSupabaseMode, loadSupabaseSnapshot, persistSnapshot, todayWib]
   );
 
   const getInvitationPreview = useCallback(
@@ -1316,6 +1646,55 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: "Pengajuan yang sedang ditinjau tidak dapat diubah." };
       }
 
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) return { ok: false, error: "Koneksi Supabase belum siap." };
+        if (existing) {
+          const { data, error } = await supabase
+            .from("submissions")
+            .update({
+              certificate_type_id: input.certificate_type_id,
+              type: input.type,
+              renewal_of_certificate_id:
+                input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+              object_description: input.object_description,
+              location: input.location,
+              preferred_date: input.preferred_date || null,
+              field_contact_name: input.field_contact_name,
+              field_contact_phone: input.field_contact_phone,
+              form_data: input.form_data,
+            })
+            .eq("id", existing.id)
+            .select("*")
+            .single();
+          if (error || !data) return { ok: false, error: error?.message ?? "Gagal menyimpan draf." };
+          await loadSupabaseSnapshot(true);
+          return { ok: true, submission: data as Submission };
+        } else {
+          const { data, error } = await supabase
+            .from("submissions")
+            .insert({
+              company_id: currentUser.company_id,
+              certificate_type_id: input.certificate_type_id,
+              type: input.type,
+              renewal_of_certificate_id:
+                input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+              status: "DRAF",
+              object_description: input.object_description,
+              location: input.location,
+              preferred_date: input.preferred_date || null,
+              field_contact_name: input.field_contact_name,
+              field_contact_phone: input.field_contact_phone,
+              form_data: input.form_data,
+            })
+            .select("*")
+            .single();
+          if (error || !data) return { ok: false, error: error?.message ?? "Gagal membuat draf." };
+          await loadSupabaseSnapshot(true);
+          return { ok: true, submission: data as Submission };
+        }
+      }
+
       const year = todayWib.slice(0, 4);
       const nextSeq = (db?.submissions.length ?? 0) + 125;
       const saved: Submission = existing
@@ -1367,7 +1746,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: true, submission: saved };
     },
-    [currentUser, db?.submissions.length, persistSnapshot, submissions, todayWib]
+    [currentUser, db?.submissions.length, isSupabaseMode, loadSupabaseSnapshot, persistSnapshot, submissions, todayWib]
   );
 
   const uploadSubmissionDocument = useCallback(
@@ -1402,6 +1781,28 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         const { error: upErr } =
           (await supabase?.storage.from("submission-docs").upload(filePath, file)) ?? {};
         if (upErr) return { ok: false, error: upErr.message };
+        const { data: insertedDoc, error: metaErr } =
+          (await supabase
+            ?.from("certificate_documents")
+            .insert({
+              company_id: currentUser.company_id,
+              certificate_id: sub.renewal_of_certificate_id,
+              submission_id: submissionId,
+              category: "DIUNGGAH_CUSTOMER",
+              file_path: filePath,
+              file_name: file.name,
+              mime: file.type,
+              size_bytes: file.size,
+              visible_in_portal: true,
+              uploaded_side: "PORTAL",
+            })
+            .select("*")
+            .single()) ?? {};
+        if (metaErr || !insertedDoc) {
+          return { ok: false, error: metaErr?.message ?? "Gagal menyimpan metadata dokumen." };
+        }
+        await loadSupabaseSnapshot(true);
+        return { ok: true, doc: insertedDoc as CertificateDocument };
       } else {
         uploadedBlobUrlsRef.current[docId] = URL.createObjectURL(file);
       }
@@ -1436,7 +1837,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: true, doc: newDoc };
     },
-    [currentUser, isSupabaseMode, persistSnapshot, submissions]
+    [currentUser, isSupabaseMode, loadSupabaseSnapshot, persistSnapshot, submissions]
   );
 
   const removeSubmissionDocument = useCallback(
@@ -1607,6 +2008,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const refreshData = useCallback(async () => {
     setConnectionState("reconnecting");
+    if (isSupabaseMode) {
+      await loadSupabaseSnapshot(false);
+      setPendingExternalUpdate(false);
+      return;
+    }
     try {
       const raw = localStorage.getItem(STORAGE_DB_KEY);
       if (raw) {
@@ -1617,7 +2023,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
     setPendingExternalUpdate(false);
     window.setTimeout(() => setConnectionState(navigator.onLine ? "live" : "offline"), 400);
-  }, []);
+  }, [isSupabaseMode, loadSupabaseSnapshot]);
 
   // ===== Simulasi Realtime Staf Internal BKI (Untuk Verifikasi Kriteria 12.2, 12.3, 12.7) =====
   const simulateStaffUpdateValidity = useCallback(
@@ -1944,6 +2350,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     () => ({
       ready,
       isSupabaseMode,
+      runtimeConfig,
+      announcementBanner: runtimeConfig?.announcementBanner ?? "",
+      maintenanceMode: runtimeConfig?.maintenanceMode ?? false,
+      reloadRuntimeConfig,
       todayWib,
       nowMs,
       currentUser,
@@ -1997,6 +2407,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [
       ready,
       isSupabaseMode,
+      runtimeConfig,
+      reloadRuntimeConfig,
       todayWib,
       nowMs,
       currentUser,
