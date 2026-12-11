@@ -39,8 +39,8 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  // Endpoint runtime publik non-rahasia (dipakai klien untuk sinkronisasi pengaturan dev)
-  if (pathname === "/api/portal-runtime") {
+  // Endpoint runtime publik non-rahasia & webhook server-to-server (diverifikasi HMAC sendiri)
+  if (pathname === "/api/portal-runtime" || pathname === "/api/sync/webhook") {
     return applySecurityHeaders(NextResponse.next());
   }
 

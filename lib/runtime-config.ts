@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export type DataSourceMode = "auto" | "supabase" | "local";
+export type DataSourceMode = "auto" | "bridge" | "supabase" | "local";
 
 export interface DevRuntimeConfig {
   dataSourceMode: DataSourceMode;
+  databaseApiUrl: string;
+  syncSecret: string;
   supabaseUrl: string;
   supabaseAnonKey: string;
   supabaseServiceRoleKey: string;
@@ -21,7 +23,9 @@ export interface DevRuntimeConfig {
 
 export interface PublicRuntimeConfig {
   dataSourceMode: DataSourceMode;
-  effectiveSource: "supabase" | "local";
+  effectiveSource: "bridge" | "supabase" | "local";
+  hasValidBridge: boolean;
+  databaseApiUrl: string;
   hasValidSupabase: boolean;
   supabaseUrl: string;
   supabaseAnonKey: string;
@@ -37,8 +41,12 @@ export interface PublicRuntimeConfig {
 const CONFIG_PATH = path.join(process.cwd(), ".bki-dev-config.json");
 const ENV_LOCAL_PATH = path.join(process.cwd(), ".env.local");
 
+const DEFAULT_DATABASE_API_URL = "https://database-bki.vercel.app";
+
 const DEFAULT_CONFIG: DevRuntimeConfig = {
   dataSourceMode: "auto",
+  databaseApiUrl: "",
+  syncSecret: "",
   supabaseUrl: "",
   supabaseAnonKey: "",
   supabaseServiceRoleKey: "",
@@ -67,6 +75,10 @@ export function isValidSupabasePair(url: string, anonKey: string): boolean {
   return /^https?:\/\/.+/.test(cleanUrl);
 }
 
+export function isValidHttpUrl(url: string): boolean {
+  return /^https?:\/\/.+/.test(url.trim());
+}
+
 export function readDevRuntimeConfig(): DevRuntimeConfig {
   try {
     const stat = fs.statSync(CONFIG_PATH);
@@ -79,6 +91,7 @@ export function readDevRuntimeConfig(): DevRuntimeConfig {
       ...DEFAULT_CONFIG,
       ...parsed,
       dataSourceMode:
+        parsed.dataSourceMode === "bridge" ||
         parsed.dataSourceMode === "supabase" ||
         parsed.dataSourceMode === "local" ||
         parsed.dataSourceMode === "auto"
@@ -105,6 +118,8 @@ export function writeDevRuntimeConfig(next: DevRuntimeConfig): DevRuntimeConfig 
   const sanitized: DevRuntimeConfig = {
     ...DEFAULT_CONFIG,
     ...next,
+    databaseApiUrl: next.databaseApiUrl.trim().replace(/\/+$/, ""),
+    syncSecret: next.syncSecret.trim(),
     supabaseUrl: next.supabaseUrl.trim(),
     supabaseAnonKey: next.supabaseAnonKey.trim(),
     supabaseServiceRoleKey: next.supabaseServiceRoleKey.trim(),
@@ -130,6 +145,26 @@ export function writeDevRuntimeConfig(next: DevRuntimeConfig): DevRuntimeConfig 
   return sanitized;
 }
 
+export function getEffectiveBridgeCredentials(runtimeInput?: DevRuntimeConfig) {
+  const runtime = runtimeInput ?? readDevRuntimeConfig();
+  const databaseApiUrl = (
+    runtime.databaseApiUrl.trim() ||
+    process.env.BKI_DATABASE_API_URL?.trim() ||
+    DEFAULT_DATABASE_API_URL
+  ).replace(/\/+$/, "");
+
+  const syncSecret =
+    runtime.syncSecret.trim() || process.env.BKI_SYNC_SECRET?.trim() || "";
+
+  const hasValidBridge = isValidHttpUrl(databaseApiUrl) && syncSecret.length >= 8;
+
+  return {
+    databaseApiUrl,
+    syncSecret,
+    hasValidBridge,
+  };
+}
+
 export function getEffectiveSupabaseCredentials() {
   const runtime = readDevRuntimeConfig();
   const url =
@@ -144,30 +179,41 @@ export function getEffectiveSupabaseCredentials() {
     "";
 
   const hasValid = isValidSupabasePair(url, anonKey);
-  const effectiveSource: "supabase" | "local" =
-    runtime.dataSourceMode === "local"
-      ? "local"
-      : hasValid
-        ? "supabase"
-        : "local";
+  const bridge = getEffectiveBridgeCredentials(runtime);
+
+  let effectiveSource: "bridge" | "supabase" | "local" = "local";
+  if (runtime.dataSourceMode === "local") {
+    effectiveSource = "local";
+  } else if (runtime.dataSourceMode === "bridge") {
+    effectiveSource = bridge.hasValidBridge ? "bridge" : "local";
+  } else if (runtime.dataSourceMode === "supabase") {
+    effectiveSource = hasValid ? "supabase" : "local";
+  } else {
+    if (hasValid) effectiveSource = "supabase";
+    else if (bridge.hasValidBridge) effectiveSource = "bridge";
+    else effectiveSource = "local";
+  }
 
   return {
     url,
     anonKey,
     serviceRoleKey,
     hasValid,
+    bridge,
     effectiveSource,
     runtime,
   };
 }
 
 export function getPublicRuntimeConfig(): PublicRuntimeConfig {
-  const { url, anonKey, hasValid, effectiveSource, runtime } =
+  const { url, anonKey, hasValid, bridge, effectiveSource, runtime } =
     getEffectiveSupabaseCredentials();
 
   return {
     dataSourceMode: runtime.dataSourceMode,
     effectiveSource,
+    hasValidBridge: bridge.hasValidBridge,
+    databaseApiUrl: bridge.databaseApiUrl,
     hasValidSupabase: hasValid,
     supabaseUrl: effectiveSource === "supabase" ? url : "",
     supabaseAnonKey: effectiveSource === "supabase" ? anonKey : "",
@@ -181,9 +227,11 @@ export function getPublicRuntimeConfig(): PublicRuntimeConfig {
   };
 }
 
-export function syncSupabaseToEnvLocal(params: {
-  supabaseUrl: string;
-  supabaseAnonKey: string;
+export function syncConfigToEnvLocal(params: {
+  databaseApiUrl?: string;
+  syncSecret?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
   supabaseServiceRoleKey?: string;
 }): { ok: boolean; error?: string } {
   try {
@@ -192,12 +240,25 @@ export function syncSupabaseToEnvLocal(params: {
       lines = fs.readFileSync(ENV_LOCAL_PATH, "utf8").split(/\r?\n/);
     }
 
-    const updates: Record<string, string> = {
-      NEXT_PUBLIC_SUPABASE_URL: params.supabaseUrl.trim(),
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: params.supabaseAnonKey.trim(),
-    };
+    const updates: Record<string, string> = {};
+    if (params.databaseApiUrl?.trim()) {
+      updates.BKI_DATABASE_API_URL = params.databaseApiUrl.trim().replace(/\/+$/, "");
+    }
+    if (params.syncSecret?.trim()) {
+      updates.BKI_SYNC_SECRET = params.syncSecret.trim();
+    }
+    if (params.supabaseUrl?.trim()) {
+      updates.NEXT_PUBLIC_SUPABASE_URL = params.supabaseUrl.trim();
+    }
+    if (params.supabaseAnonKey?.trim()) {
+      updates.NEXT_PUBLIC_SUPABASE_ANON_KEY = params.supabaseAnonKey.trim();
+    }
     if (params.supabaseServiceRoleKey?.trim()) {
       updates.SUPABASE_SERVICE_ROLE_KEY = params.supabaseServiceRoleKey.trim();
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return { ok: true };
     }
 
     const handled = new Set<string>();
@@ -216,7 +277,8 @@ export function syncSupabaseToEnvLocal(params: {
       }
     }
 
-    const content = nextLines.filter((l, idx) => idx < nextLines.length - 1 || l !== "").join("\n") + "\n";
+    const content =
+      nextLines.filter((l, idx) => idx < nextLines.length - 1 || l !== "").join("\n") + "\n";
     fs.writeFileSync(ENV_LOCAL_PATH, content, "utf8");
     return { ok: true };
   } catch (err) {

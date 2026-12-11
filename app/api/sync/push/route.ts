@@ -1,0 +1,32 @@
+import { NextResponse } from "next/server";
+import { postWebhookToDatabaseBridge } from "@/lib/sync-bridge-server";
+
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => null);
+  const event = typeof body?.event === "string" ? body.event.trim() : "";
+  if (!event || !["submission.created", "sync.request"].includes(event)) {
+    return NextResponse.json(
+      { error: "Event sinkronisasi tidak didukung." },
+      { status: 400 }
+    );
+  }
+
+  const data =
+    body?.data && typeof body.data === "object"
+      ? (body.data as Record<string, unknown>)
+      : {};
+
+  const result = await postWebhookToDatabaseBridge(event, data);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error ?? "Gagal mengirim event ke Web Database." },
+      { status: result.status }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    latencyMs: result.latencyMs,
+    payload: result.payload,
+  });
+}

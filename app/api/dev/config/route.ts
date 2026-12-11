@@ -3,13 +3,15 @@ import { hashDevPassword, isUsingCustomDevEnv } from "@/lib/dev-auth";
 import { requireDevApiSession } from "@/lib/dev-session-server";
 import { isPortalGateEnabled } from "@/lib/portal-gate";
 import {
+  getEffectiveBridgeCredentials,
   getEffectiveSupabaseCredentials,
   getPublicRuntimeConfig,
   hasEnvLocalFile,
+  isValidHttpUrl,
   isValidSupabasePair,
   maskSecret,
   readDevRuntimeConfig,
-  syncSupabaseToEnvLocal,
+  syncConfigToEnvLocal,
   writeDevRuntimeConfig,
   type DataSourceMode,
 } from "@/lib/runtime-config";
@@ -17,11 +19,15 @@ import {
 function buildSanitizedDevConfigResponse() {
   const runtime = readDevRuntimeConfig();
   const effective = getEffectiveSupabaseCredentials();
+  const bridge = getEffectiveBridgeCredentials(runtime);
   const pub = getPublicRuntimeConfig();
 
   return {
     config: {
       dataSourceMode: runtime.dataSourceMode,
+      databaseApiUrl: bridge.databaseApiUrl,
+      hasSyncSecret: Boolean(bridge.syncSecret),
+      syncSecretPreview: maskSecret(bridge.syncSecret),
       supabaseUrl: runtime.supabaseUrl || process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "",
       supabaseAnonKey:
         runtime.supabaseAnonKey || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || "",
@@ -39,6 +45,8 @@ function buildSanitizedDevConfigResponse() {
     runtimeSummary: pub,
     environment: {
       hasEnvLocal: hasEnvLocalFile(),
+      hasEnvDatabaseApiUrl: Boolean(process.env.BKI_DATABASE_API_URL?.trim()),
+      hasEnvSyncSecret: Boolean(process.env.BKI_SYNC_SECRET?.trim()),
       hasEnvSupabaseUrl: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL?.trim()),
       hasEnvSupabaseAnonKey: Boolean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()),
       hasEnvServiceRoleKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
@@ -72,11 +80,24 @@ export async function PUT(request: Request) {
   const current = readDevRuntimeConfig();
 
   const dataSourceMode: DataSourceMode =
+    body.dataSourceMode === "bridge" ||
     body.dataSourceMode === "supabase" ||
     body.dataSourceMode === "local" ||
     body.dataSourceMode === "auto"
       ? body.dataSourceMode
       : current.dataSourceMode;
+
+  const databaseApiUrl =
+    typeof body.databaseApiUrl === "string"
+      ? body.databaseApiUrl.trim().replace(/\/+$/, "")
+      : current.databaseApiUrl;
+
+  let syncSecret = current.syncSecret;
+  if (body.clearSyncSecret === true) {
+    syncSecret = "";
+  } else if (typeof body.syncSecret === "string" && body.syncSecret.trim()) {
+    syncSecret = body.syncSecret.trim();
+  }
 
   const supabaseUrl =
     typeof body.supabaseUrl === "string" ? body.supabaseUrl.trim() : current.supabaseUrl;
@@ -92,11 +113,33 @@ export async function PUT(request: Request) {
     supabaseServiceRoleKey = body.supabaseServiceRoleKey.trim();
   }
 
-  if (supabaseUrl && !/^https?:\/\/.+/.test(supabaseUrl)) {
+  if (databaseApiUrl && !isValidHttpUrl(databaseApiUrl)) {
+    return NextResponse.json(
+      { error: "Web Database URL harus diawali http:// atau https://." },
+      { status: 400 }
+    );
+  }
+
+  if (supabaseUrl && !isValidHttpUrl(supabaseUrl)) {
     return NextResponse.json(
       { error: "Supabase URL harus diawali http:// atau https://." },
       { status: 400 }
     );
+  }
+
+  if (dataSourceMode === "bridge") {
+    const effectiveDbUrl =
+      databaseApiUrl || process.env.BKI_DATABASE_API_URL?.trim() || "https://database-bki.vercel.app";
+    const effectiveSecret = syncSecret || process.env.BKI_SYNC_SECRET?.trim() || "";
+    if (!isValidHttpUrl(effectiveDbUrl) || effectiveSecret.length < 8) {
+      return NextResponse.json(
+        {
+          error:
+            "Mode Web Database Bridge membutuhkan URL Web Database dan BKI_SYNC_SECRET (min. 8 karakter).",
+        },
+        { status: 400 }
+      );
+    }
   }
 
   if (dataSourceMode === "supabase") {
@@ -136,6 +179,8 @@ export async function PUT(request: Request) {
   writeDevRuntimeConfig({
     ...current,
     dataSourceMode,
+    databaseApiUrl,
+    syncSecret,
     supabaseUrl,
     supabaseAnonKey,
     supabaseServiceRoleKey,
@@ -168,10 +213,12 @@ export async function PUT(request: Request) {
   });
 
   let envSyncResult: { ok: boolean; error?: string } | null = null;
-  if (body.syncEnvLocal === true && supabaseUrl && supabaseAnonKey) {
-    envSyncResult = syncSupabaseToEnvLocal({
-      supabaseUrl,
-      supabaseAnonKey,
+  if (body.syncEnvLocal === true) {
+    envSyncResult = syncConfigToEnvLocal({
+      databaseApiUrl: databaseApiUrl || undefined,
+      syncSecret: syncSecret || undefined,
+      supabaseUrl: supabaseUrl || undefined,
+      supabaseAnonKey: supabaseAnonKey || undefined,
       supabaseServiceRoleKey: supabaseServiceRoleKey || undefined,
     });
   }

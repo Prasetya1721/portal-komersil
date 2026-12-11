@@ -13,14 +13,16 @@ import { DEMO_ACCOUNTS } from "@/lib/seed-data";
 function LoginFormPanel() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { login, isSupabaseMode } = usePortal();
+  const { login, isSupabaseMode, isBridgeMode, bridgeAccounts } = usePortal();
+
+  const previewAccounts = isBridgeMode && bridgeAccounts.length > 0 ? bridgeAccounts : DEMO_ACCOUNTS;
 
   const expiredSession = searchParams.get("expired") === "1";
   const activated = searchParams.get("activated") === "1";
   const nextPath = searchParams.get("next");
 
-  const [email, setEmail] = useState(DEMO_ACCOUNTS[0].email);
-  const [password, setPassword] = useState(isSupabaseMode ? "" : DEMO_ACCOUNTS[0].password);
+  const [email, setEmail] = useState(previewAccounts[0].email);
+  const [password, setPassword] = useState(isSupabaseMode ? "" : previewAccounts[0].password);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -158,7 +160,7 @@ function LoginFormPanel() {
             <code className="font-mono text-gray-800">BkiPortal#2026!</code>):
           </p>
           <div className="mt-2.5 grid grid-cols-1 gap-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
+            {previewAccounts.map((acc) => (
               <button
                 key={acc.email}
                 type="button"

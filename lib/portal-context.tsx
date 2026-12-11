@@ -85,8 +85,10 @@ interface SignedUrlResult {
 }
 
 export interface ClientRuntimeConfig {
-  dataSourceMode: "auto" | "supabase" | "local";
-  effectiveSource: "supabase" | "local";
+  dataSourceMode: "auto" | "bridge" | "supabase" | "local";
+  effectiveSource: "bridge" | "supabase" | "local";
+  hasValidBridge: boolean;
+  databaseApiUrl: string;
   hasValidSupabase: boolean;
   supabaseUrl: string;
   supabaseAnonKey: string;
@@ -102,6 +104,8 @@ export interface ClientRuntimeConfig {
 interface PortalContextValue {
   ready: boolean;
   isSupabaseMode: boolean;
+  isBridgeMode: boolean;
+  bridgeAccounts: Array<{ email: string; label: string; password: string }>;
   runtimeConfig: ClientRuntimeConfig | null;
   announcementBanner: string;
   maintenanceMode: boolean;
@@ -224,6 +228,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const isSupabaseMode = runtimeConfig
     ? runtimeConfig.effectiveSource === "supabase"
     : hasSupabaseConfig();
+  const isBridgeMode = runtimeConfig?.effectiveSource === "bridge";
 
   const [ready, setReady] = useState(false);
   const [nowMs, setNowMs] = useState<number>(1796947200000); // Diperbarui saat mount di browser
@@ -238,6 +243,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const deferredSnapshotRef = useRef<LocalDatabaseSnapshot | null>(null);
   const pendingSupabaseReloadRef = useRef(false);
+  const pendingBridgeReloadRef = useRef(false);
   const activeFormsRef = useRef<number>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
@@ -513,6 +519,46 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return true;
   }, []);
 
+  const loadBridgeSnapshot = useCallback(async (silent = false): Promise<boolean> => {
+    if (!silent) setConnectionState("reconnecting");
+    try {
+      const res = await fetch("/api/sync/snapshot", { cache: "no-store" });
+      if (!res.ok) {
+        setConnectionState(navigator.onLine ? "reconnecting" : "offline");
+        return false;
+      }
+      const json = (await res.json()) as {
+        ok?: boolean;
+        snapshot?: LocalDatabaseSnapshot;
+      };
+      if (!json.ok || !json.snapshot) return false;
+
+      const snap = json.snapshot;
+      setDb(snap);
+
+      const storedUid = localStorage.getItem(STORAGE_USER_KEY);
+      let nextUid: string | null = null;
+      if (storedUid === "NONE") {
+        nextUid = null;
+      } else if (storedUid && snap.users.some((u) => u.id === storedUid)) {
+        nextUid = storedUid;
+      } else if (snap.users.length > 0) {
+        nextUid = snap.users[0].id;
+        try {
+          localStorage.setItem(STORAGE_USER_KEY, nextUid);
+        } catch {
+          // ignore
+        }
+      }
+      setActiveUserId(nextUid);
+      setConnectionState(navigator.onLine ? "live" : "offline");
+      return true;
+    } catch {
+      setConnectionState(navigator.onLine ? "reconnecting" : "offline");
+      return false;
+    }
+  }, []);
+
   const reloadRuntimeConfig = useCallback(async () => {
     const currentWib = getTodayWibDateString(Date.now());
     try {
@@ -523,6 +569,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         if (cfg.effectiveSource === "supabase" && cfg.supabaseUrl && cfg.supabaseAnonKey) {
           setRuntimeSupabaseConfig({ url: cfg.supabaseUrl, anonKey: cfg.supabaseAnonKey });
           await loadSupabaseSnapshot(false);
+        } else if (cfg.effectiveSource === "bridge") {
+          setRuntimeSupabaseConfig(null);
+          const ok = await loadBridgeSnapshot(false);
+          if (!ok) loadLocalSnapshot(currentWib);
         } else {
           setRuntimeSupabaseConfig(null);
           loadLocalSnapshot(currentWib);
@@ -537,7 +587,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     } else {
       loadLocalSnapshot(currentWib);
     }
-  }, [loadLocalSnapshot, loadSupabaseSnapshot]);
+  }, [loadBridgeSnapshot, loadLocalSnapshot, loadSupabaseSnapshot]);
 
   // Muat state awal & konfigurasi runtime dari server di browser
   useEffect(() => {
@@ -576,12 +626,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const useSupabase = loadedRuntime
-        ? loadedRuntime.effectiveSource === "supabase"
-        : hasSupabaseConfig();
+      const source = loadedRuntime
+        ? loadedRuntime.effectiveSource
+        : hasSupabaseConfig()
+          ? "supabase"
+          : "local";
 
-      if (useSupabase) {
+      if (source === "supabase") {
         await loadSupabaseSnapshot(true);
+      } else if (source === "bridge") {
+        const ok = await loadBridgeSnapshot(true);
+        if (!ok) loadLocalSnapshot(currentWib);
       } else {
         loadLocalSnapshot(currentWib);
       }
@@ -603,7 +658,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       window.clearInterval(clockTimer);
     };
-  }, [loadLocalSnapshot, loadSupabaseSnapshot]);
+  }, [loadBridgeSnapshot, loadLocalSnapshot, loadSupabaseSnapshot]);
 
   // Sinkronisasi Realtime lintas tab (BroadcastChannel) + Online/Offline + Fallback Polling
   useEffect(() => {
@@ -613,6 +668,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setConnectionState("reconnecting");
       if (isSupabaseMode) {
         void loadSupabaseSnapshot(true);
+      } else if (isBridgeMode) {
+        void loadBridgeSnapshot(true);
       } else {
         window.setTimeout(() => setConnectionState("live"), 700);
       }
@@ -625,7 +682,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
-    if (!isSupabaseMode && typeof BroadcastChannel !== "undefined") {
+    if (!isSupabaseMode && !isBridgeMode && typeof BroadcastChannel !== "undefined") {
       const bc = new BroadcastChannel(BROADCAST_CHANNEL);
       channelRef.current = bc;
       bc.onmessage = (event) => {
@@ -664,6 +721,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         void loadSupabaseSnapshot(true);
         return;
       }
+      if (isBridgeMode) {
+        void loadBridgeSnapshot(true);
+        return;
+      }
       try {
         const raw = localStorage.getItem(STORAGE_DB_KEY);
         if (raw) {
@@ -682,13 +743,78 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       channelRef.current = null;
     };
   }, [
+    isBridgeMode,
     isSupabaseMode,
+    loadBridgeSnapshot,
     loadSupabaseSnapshot,
     notifyToast,
     ready,
     runtimeConfig?.realtimePollIntervalSec,
     triggerFlash,
   ]);
+
+  // Langganan SSE Realtime Web Database Bridge (database-bki.vercel.app)
+  useEffect(() => {
+    if (!isBridgeMode || !ready) return;
+    if (runtimeConfig && !runtimeConfig.realtimeEnabled) return;
+
+    const es = new EventSource("/api/sync/events");
+
+    es.onopen = () => {
+      setConnectionState("live");
+    };
+
+    es.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          id?: string;
+          entity?: string;
+          action?: string;
+          entity_id?: string | null;
+          entityId?: string | null;
+          summary?: string | null;
+        };
+
+        if (payload.action === "ERROR") {
+          setConnectionState("reconnecting");
+          return;
+        }
+        setConnectionState("live");
+
+        const targetId = payload.entity_id || payload.entityId;
+        if (targetId) triggerFlash([targetId]);
+
+        const isDataEvent =
+          (payload.entity && payload.entity !== "system") || payload.action === "SYNC";
+        if (!isDataEvent) return;
+
+        if (activeFormsRef.current > 0) {
+          pendingBridgeReloadRef.current = true;
+          setPendingExternalUpdate(true);
+        } else {
+          void loadBridgeSnapshot(true);
+        }
+
+        if (payload.summary) {
+          notifyToast({
+            title: "Sinkronisasi Realtime Database BKI",
+            description: payload.summary,
+            tone: "info",
+          });
+        }
+      } catch {
+        // ignore malformed SSE event
+      }
+    };
+
+    es.onerror = () => {
+      setConnectionState(navigator.onLine ? "reconnecting" : "offline");
+    };
+
+    return () => {
+      es.close();
+    };
+  }, [isBridgeMode, loadBridgeSnapshot, notifyToast, ready, runtimeConfig, triggerFlash]);
 
   // Langganan Supabase Realtime bila konfigurasi Supabase aktif (PRD 7)
   useEffect(() => {
@@ -799,8 +925,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       pendingSupabaseReloadRef.current = false;
       void loadSupabaseSnapshot(true);
     }
+    if (pendingBridgeReloadRef.current) {
+      pendingBridgeReloadRef.current = false;
+      void loadBridgeSnapshot(true);
+    }
     setPendingExternalUpdate(false);
-  }, [loadSupabaseSnapshot]);
+  }, [loadBridgeSnapshot, loadSupabaseSnapshot]);
 
   const currentUser = useMemo(() => {
     if (!db || !activeUserId) return null;
@@ -1888,6 +2018,40 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         if (error) return { ok: false, error: error.message };
       }
 
+      if (isBridgeMode) {
+        const pushRes = await fetch("/api/sync/push", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event: "submission.created",
+            data: {
+              id: sub.id,
+              number: sub.number,
+              company_id: sub.company_id,
+              certificate_type_id: sub.certificate_type_id,
+              type: sub.type,
+              renewal_of_certificate_id: sub.renewal_of_certificate_id,
+              object_description: sub.object_description,
+              location: sub.location,
+              preferred_date: sub.preferred_date,
+              field_contact_name: sub.field_contact_name,
+              field_contact_phone: sub.field_contact_phone,
+              form_data: sub.form_data,
+              submitted_by_name: currentUser.full_name,
+            },
+          }),
+        });
+        if (!pushRes.ok) {
+          const errPayload = await pushRes.json().catch(() => null);
+          return {
+            ok: false,
+            error:
+              errPayload?.error ??
+              "Gagal menyinkronkan pengajuan ke Web Database BKI.",
+          };
+        }
+      }
+
       const nowIso = new Date().toISOString();
       persistSnapshot(
         (prev) => {
@@ -1955,6 +2119,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       currentUser,
       documents,
       getCertificateType,
+      isBridgeMode,
       isSupabaseMode,
       persistSnapshot,
       submissions,
@@ -2013,6 +2178,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setPendingExternalUpdate(false);
       return;
     }
+    if (isBridgeMode) {
+      await loadBridgeSnapshot(false);
+      setPendingExternalUpdate(false);
+      return;
+    }
     try {
       const raw = localStorage.getItem(STORAGE_DB_KEY);
       if (raw) {
@@ -2023,7 +2193,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
     setPendingExternalUpdate(false);
     window.setTimeout(() => setConnectionState(navigator.onLine ? "live" : "offline"), 400);
-  }, [isSupabaseMode, loadSupabaseSnapshot]);
+  }, [isBridgeMode, isSupabaseMode, loadBridgeSnapshot, loadSupabaseSnapshot]);
 
   // ===== Simulasi Realtime Staf Internal BKI (Untuk Verifikasi Kriteria 12.2, 12.3, 12.7) =====
   const simulateStaffUpdateValidity = useCallback(
@@ -2346,10 +2516,24 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [company?.city, currentUser, notifyToast, orders, persistSnapshot, todayWib]
   );
 
+  const bridgeAccounts = useMemo(() => {
+    if (!isBridgeMode || !db) return [];
+    const compMap = new Map(db.companies.map((c) => [c.id, c.name]));
+    return db.users
+      .filter((u) => u.status === "aktif")
+      .map((u) => ({
+        email: u.email,
+        password: db.passwords[u.email.toLowerCase()] ?? "BkiPortal#2026!",
+        label: `${u.role === "company_admin" ? "Admin" : "Staf"} · ${compMap.get(u.company_id) ?? u.full_name}`,
+      }));
+  }, [db, isBridgeMode]);
+
   const value = useMemo<PortalContextValue>(
     () => ({
       ready,
       isSupabaseMode,
+      isBridgeMode,
+      bridgeAccounts,
       runtimeConfig,
       announcementBanner: runtimeConfig?.announcementBanner ?? "",
       maintenanceMode: runtimeConfig?.maintenanceMode ?? false,
@@ -2407,6 +2591,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [
       ready,
       isSupabaseMode,
+      isBridgeMode,
+      bridgeAccounts,
       runtimeConfig,
       reloadRuntimeConfig,
       todayWib,

@@ -8,12 +8,14 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Database,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   LogOut,
   Radio,
   RefreshCw,
@@ -42,7 +44,10 @@ type DevTab = "database" | "web" | "inspect";
 
 interface DevConfigResponse {
   config: {
-    dataSourceMode: "auto" | "supabase" | "local";
+    dataSourceMode: "auto" | "bridge" | "supabase" | "local";
+    databaseApiUrl: string;
+    hasSyncSecret: boolean;
+    syncSecretPreview: string;
     supabaseUrl: string;
     supabaseAnonKey: string;
     hasServiceRoleKey: boolean;
@@ -57,11 +62,15 @@ interface DevConfigResponse {
     updatedBy: string | null;
   };
   runtimeSummary: {
-    effectiveSource: "supabase" | "local";
+    effectiveSource: "bridge" | "supabase" | "local";
+    hasValidBridge: boolean;
+    databaseApiUrl: string;
     hasValidSupabase: boolean;
   };
   environment: {
     hasEnvLocal: boolean;
+    hasEnvDatabaseApiUrl: boolean;
+    hasEnvSyncSecret: boolean;
     hasEnvSupabaseUrl: boolean;
     hasEnvSupabaseAnonKey: boolean;
     hasEnvServiceRoleKey: boolean;
@@ -71,6 +80,21 @@ interface DevConfigResponse {
     appUrl: string;
     timezone: string;
   };
+}
+
+interface BridgeCheckResponse {
+  ok: boolean;
+  checkedAt: string;
+  databaseApiUrl: string;
+  snapshotCheck: {
+    ok: boolean;
+    status: number;
+    latencyMs: number;
+    counts?: Record<string, number>;
+    error?: string;
+  };
+  webhookCheck: { ok: boolean; status: number; latencyMs: number; error?: string };
+  sseCheck: { ok: boolean; status: number; latencyMs: number; error?: string };
 }
 
 interface DbCheckResult {
@@ -134,8 +158,16 @@ export default function DevConsolePage() {
   const [activeTab, setActiveTab] = useState<DevTab>("database");
   const [data, setData] = useState<DevConfigResponse | null>(null);
 
-  // Form Koneksi Database
-  const [dataSourceMode, setDataSourceMode] = useState<"auto" | "supabase" | "local">("auto");
+  // Form Koneksi Database & Bridge
+  const [dataSourceMode, setDataSourceMode] = useState<"auto" | "bridge" | "supabase" | "local">(
+    "auto"
+  );
+  const [databaseApiUrl, setDatabaseApiUrl] = useState("https://database-bki.vercel.app");
+  const [syncSecretInput, setSyncSecretInput] = useState("");
+  const [clearSyncSecret, setClearSyncSecret] = useState(false);
+  const [showSyncSecret, setShowSyncSecret] = useState(false);
+  const [testingBridge, setTestingBridge] = useState(false);
+  const [bridgeCheckResult, setBridgeCheckResult] = useState<BridgeCheckResponse | null>(null);
   const [supabaseUrl, setSupabaseUrl] = useState("");
   const [supabaseAnonKey, setSupabaseAnonKey] = useState("");
   const [supabaseServiceRoleKey, setSupabaseServiceRoleKey] = useState("");
@@ -167,6 +199,7 @@ export default function DevConsolePage() {
   );
   const [rtEvents, setRtEvents] = useState<RealtimeEventLog[]>([]);
   const rtChannelRef = useRef<RealtimeChannel | null>(null);
+  const rtSseRef = useRef<EventSource | null>(null);
 
   // Inspeksi Database
   const [inspectLoading, setInspectLoading] = useState(false);
@@ -229,6 +262,7 @@ export default function DevConsolePage() {
       const cfgJson = (await cfgRes.json()) as DevConfigResponse;
       setData(cfgJson);
       setDataSourceMode(cfgJson.config.dataSourceMode);
+      setDatabaseApiUrl(cfgJson.config.databaseApiUrl || "https://database-bki.vercel.app");
       setSupabaseUrl(cfgJson.config.supabaseUrl);
       setSupabaseAnonKey(cfgJson.config.supabaseAnonKey);
       setRealtimeEnabled(cfgJson.config.realtimeEnabled);
@@ -264,6 +298,10 @@ export default function DevConsolePage() {
       void rtChannelRef.current.unsubscribe();
       rtChannelRef.current = null;
     }
+    if (rtSseRef.current) {
+      rtSseRef.current.close();
+      rtSseRef.current = null;
+    }
     setRtStatus("disconnected");
   }, []);
 
@@ -272,6 +310,38 @@ export default function DevConsolePage() {
       disconnectRealtimeMonitor();
     };
   }, [disconnectRealtimeMonitor]);
+
+  function connectBridgeSseMonitor() {
+    disconnectRealtimeMonitor();
+    setRtStatus("connecting");
+    const es = new EventSource("/api/sync/events");
+    es.onopen = () => setRtStatus("live");
+    es.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          entity?: string;
+          action?: string;
+          entity_id?: string | null;
+          entityId?: string | null;
+          summary?: string | null;
+          at?: string;
+        };
+        setRtStatus(payload.action === "ERROR" ? "error" : "live");
+        const entry: RealtimeEventLog = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          at: payload.at || new Date().toISOString(),
+          table: `bridge:${payload.entity ?? "system"}`,
+          eventType: payload.action ?? "SYNC",
+          summary: payload.summary || `id=${String(payload.entity_id ?? payload.entityId ?? "-")}`,
+        };
+        setRtEvents((prev) => [entry, ...prev].slice(0, 60));
+      } catch {
+        // ignore
+      }
+    };
+    es.onerror = () => setRtStatus("error");
+    rtSseRef.current = es;
+  }
 
   function connectRealtimeMonitor() {
     disconnectRealtimeMonitor();
@@ -333,6 +403,8 @@ export default function DevConsolePage() {
     try {
       const payload: Record<string, unknown> = {
         dataSourceMode,
+        databaseApiUrl,
+        clearSyncSecret,
         supabaseUrl,
         supabaseAnonKey,
         clearServiceRoleKey,
@@ -344,6 +416,9 @@ export default function DevConsolePage() {
         announcementBanner,
         idleTimeoutMinutes: Number(idleTimeoutMinutes),
       };
+      if (syncSecretInput.trim()) {
+        payload.syncSecret = syncSecretInput.trim();
+      }
       if (supabaseServiceRoleKey.trim()) {
         payload.supabaseServiceRoleKey = supabaseServiceRoleKey.trim();
       }
@@ -378,6 +453,8 @@ export default function DevConsolePage() {
       }
 
       setData(json as DevConfigResponse);
+      setSyncSecretInput("");
+      setClearSyncSecret(false);
       setSupabaseServiceRoleKey("");
       setClearServiceRoleKey(false);
       if (options?.includePassword) {
@@ -393,13 +470,55 @@ export default function DevConsolePage() {
         description:
           json?.envSyncResult && !json.envSyncResult.ok
             ? `Tersimpan di runtime, namun .env.local gagal ditulis: ${json.envSyncResult.error}`
-            : `Sumber aktif: ${json?.runtimeSummary?.effectiveSource === "supabase" ? "Supabase Live" : "Lokal Interaktif"}`,
+            : `Sumber aktif: ${
+                json?.runtimeSummary?.effectiveSource === "bridge"
+                  ? "Web Database Bridge"
+                  : json?.runtimeSummary?.effectiveSource === "supabase"
+                    ? "Supabase Live"
+                    : "Lokal Interaktif"
+              }`,
         tone: "success",
       });
     } catch {
       notifyToast({ title: "Kendala jaringan saat menyimpan konfigurasi", tone: "danger" });
     } finally {
       setSavingConfig(false);
+    }
+  }
+
+  async function handleTestBridgeConnection() {
+    setTestingBridge(true);
+    try {
+      const res = await fetch("/api/dev/bridge-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          databaseApiUrl,
+          syncSecret: syncSecretInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        notifyToast({
+          title: "Uji koneksi Web Database Bridge gagal",
+          description: json?.error ?? "Periksa URL Web Database & BKI_SYNC_SECRET.",
+          tone: "danger",
+        });
+        setTestingBridge(false);
+        return;
+      }
+      setBridgeCheckResult(json as BridgeCheckResponse);
+      notifyToast({
+        title: json.ok ? "Bridge Web Database Terhubung" : "Bridge perlu perhatian",
+        description: json.ok
+          ? `Snapshot (${json.snapshotCheck.latencyMs} ms), Webhook (${json.webhookCheck.latencyMs} ms), SSE (${json.sseCheck.latencyMs} ms)`
+          : json.snapshotCheck?.error || json.webhookCheck?.error || "Periksa detail hasil uji.",
+        tone: json.ok ? "success" : "warning",
+      });
+    } catch {
+      notifyToast({ title: "Gagal menghubungi endpoint uji Bridge", tone: "danger" });
+    } finally {
+      setTestingBridge(false);
     }
   }
 
@@ -546,7 +665,13 @@ export default function DevConsolePage() {
     );
   }
 
-  const effectiveSupabase = data.runtimeSummary.effectiveSource === "supabase";
+  const effectiveSource = data.runtimeSummary.effectiveSource;
+  const effectiveSupabase = effectiveSource === "supabase";
+  const effectiveBridge = effectiveSource === "bridge";
+  const webhookReceiverUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/api/sync/webhook`
+      : "http://localhost:3000/api/sync/webhook";
 
   return (
     <div className="min-h-dvh bg-[var(--bg-page)]">
@@ -567,10 +692,16 @@ export default function DevConsolePage() {
               <span
                 className={cn(
                   "h-2 w-2 rounded-full",
-                  effectiveSupabase ? "bg-emerald-400" : "bg-amber-400"
+                  effectiveSupabase || effectiveBridge ? "bg-emerald-400" : "bg-amber-400"
                 )}
               />
-              <span>{effectiveSupabase ? "Mode: Supabase Live" : "Mode: Lokal Interaktif"}</span>
+              <span>
+                {effectiveBridge
+                  ? "Mode: Web DB Bridge"
+                  : effectiveSupabase
+                    ? "Mode: Supabase Live"
+                    : "Mode: Lokal Interaktif"}
+              </span>
             </span>
 
             <span className="hidden sm:inline-block text-xs text-slate-300 px-2">
@@ -634,7 +765,11 @@ export default function DevConsolePage() {
               <div>
                 <p className="text-xs text-gray-500">Sumber Data Aktif</p>
                 <p className="mt-1 text-base font-semibold text-gray-900">
-                  {effectiveSupabase ? "Supabase Portal DB" : "Lokal Browser"}
+                  {effectiveBridge
+                    ? "Web DB Bridge"
+                    : effectiveSupabase
+                      ? "Supabase Portal DB"
+                      : "Lokal Browser"}
                 </p>
                 <p className="mt-0.5 text-[11px] text-gray-500">
                   Kebijakan: {dataSourceMode.toUpperCase()}
@@ -726,14 +861,168 @@ export default function DevConsolePage() {
                     label="Mode Sumber Data Portal"
                     value={dataSourceMode}
                     onChange={(e) =>
-                      setDataSourceMode(e.target.value as "auto" | "supabase" | "local")
+                      setDataSourceMode(
+                        e.target.value as "auto" | "bridge" | "supabase" | "local"
+                      )
                     }
-                    hint="Auto: pakai Supabase bila URL & Anon Key terisi; Lokal: paksa mode browser offline."
+                    hint="Auto: Supabase → Web DB Bridge (database-bki.vercel.app) → Lokal."
                   >
-                    <option value="auto">Otomatis (Supabase jika tersedia, fallback Lokal)</option>
-                    <option value="supabase">Supabase Live Realtime (Wajib terhubung)</option>
-                    <option value="local">Mode Lokal Interaktif (Tanpa koneksi database)</option>
+                    <option value="auto">Otomatis (Supabase → Bridge Web DB → Lokal)</option>
+                    <option value="bridge">
+                      Web Database Bridge (https://database-bki.vercel.app/)
+                    </option>
+                    <option value="supabase">Supabase Live Realtime (Langsung)</option>
+                    <option value="local">Mode Lokal Interaktif (Tanpa koneksi eksternal)</option>
                   </Select>
+
+                  {/* Bagian 1A: Koneksi ke Web Database (database-bki.vercel.app) */}
+                  <div className="rounded-[var(--radius-md)] border border-sky-200 bg-sky-50/60 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Link2 size={16} className="text-[var(--primary)]" />
+                        <span className="text-sm font-semibold text-gray-900">
+                          Bridge Web Database (database-bki.vercel.app)
+                        </span>
+                      </div>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600 border border-sky-200">
+                        SSE + Webhook + Snapshot
+                      </span>
+                    </div>
+
+                    <Input
+                      label="URL Web Database BKI"
+                      type="url"
+                      placeholder="https://database-bki.vercel.app"
+                      value={databaseApiUrl}
+                      onChange={(e) => setDatabaseApiUrl(e.target.value)}
+                    />
+
+                    <div className="space-y-1.5">
+                      <Input
+                        label="Shared Sync Secret (BKI_SYNC_SECRET)"
+                        type={showSyncSecret ? "text" : "password"}
+                        placeholder={
+                          data.config.hasSyncSecret
+                            ? `Tersimpan (${data.config.syncSecretPreview}) — isi untuk mengganti`
+                            : "Tempel shared_sync_secret dari /dev database-bki.vercel.app"
+                        }
+                        value={syncSecretInput}
+                        onChange={(e) => {
+                          setSyncSecretInput(e.target.value);
+                          setClearSyncSecret(false);
+                        }}
+                        rightSlot={
+                          <button
+                            type="button"
+                            onClick={() => setShowSyncSecret((v) => !v)}
+                            className="p-1.5 text-gray-500 hover:text-gray-800 cursor-pointer"
+                          >
+                            {showSyncSecret ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        }
+                      />
+                      {data.config.hasSyncSecret && !clearSyncSecret && (
+                        <button
+                          type="button"
+                          onClick={() => setClearSyncSecret(true)}
+                          className="text-xs font-medium text-[var(--danger)] hover:underline cursor-pointer"
+                        >
+                          Hapus Sync Secret tersimpan
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-[var(--radius-sm)] border border-sky-200/80 bg-white p-2.5 text-[11px] text-gray-600">
+                      <p className="font-medium text-gray-800">
+                        Endpoint Webhook Portal (pasang di <code className="font-mono">/dev</code> Web Database jika deploy publik):
+                      </p>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <code className="font-mono text-[11px] text-[var(--primary)] truncate">
+                          {webhookReceiverUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(webhookReceiverUrl);
+                            notifyToast({ title: "URL Webhook disalin", tone: "info" });
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-50 shrink-0 cursor-pointer"
+                        >
+                          <Copy size={11} />
+                          <span>Salin</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={testingBridge}
+                        loadingText="Menguji Bridge…"
+                        leftIcon={<RefreshCw size={14} />}
+                        onClick={() => void handleTestBridgeConnection()}
+                      >
+                        Uji Koneksi Bridge (Snapshot + Webhook + SSE)
+                      </Button>
+                    </div>
+
+                    {bridgeCheckResult && (
+                      <div className="rounded-[var(--radius-sm)] border border-sky-200 bg-white p-3 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-gray-800">Snapshot API</span>
+                          <span
+                            className={
+                              bridgeCheckResult.snapshotCheck.ok
+                                ? "font-semibold text-emerald-700"
+                                : "font-semibold text-red-600"
+                            }
+                          >
+                            {bridgeCheckResult.snapshotCheck.ok
+                              ? `OK (${bridgeCheckResult.snapshotCheck.latencyMs} ms)`
+                              : bridgeCheckResult.snapshotCheck.error}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-gray-800">Webhook Ping (HMAC)</span>
+                          <span
+                            className={
+                              bridgeCheckResult.webhookCheck.ok
+                                ? "font-semibold text-emerald-700"
+                                : "font-semibold text-red-600"
+                            }
+                          >
+                            {bridgeCheckResult.webhookCheck.ok
+                              ? `OK (${bridgeCheckResult.webhookCheck.latencyMs} ms)`
+                              : bridgeCheckResult.webhookCheck.error}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-gray-800">Stream SSE Realtime</span>
+                          <span
+                            className={
+                              bridgeCheckResult.sseCheck.ok
+                                ? "font-semibold text-emerald-700"
+                                : "font-semibold text-red-600"
+                            }
+                          >
+                            {bridgeCheckResult.sseCheck.ok
+                              ? `OK (${bridgeCheckResult.sseCheck.latencyMs} ms)`
+                              : bridgeCheckResult.sseCheck.error}
+                          </span>
+                        </div>
+                        {bridgeCheckResult.snapshotCheck.counts && (
+                          <p className="pt-1 border-t border-gray-100 text-[11px] text-gray-600">
+                            Data tersedia:{" "}
+                            {bridgeCheckResult.snapshotCheck.counts.companies} perusahaan,{" "}
+                            {bridgeCheckResult.snapshotCheck.counts.certificates} sertifikat,{" "}
+                            {bridgeCheckResult.snapshotCheck.counts.submissions} submission,{" "}
+                            {bridgeCheckResult.snapshotCheck.counts.orders} order.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   <Input
                     label="Supabase Project URL"
@@ -952,14 +1241,24 @@ export default function DevConsolePage() {
                         Putuskan Monitor
                       </Button>
                     ) : (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        leftIcon={<Radio size={14} />}
-                        onClick={connectRealtimeMonitor}
-                      >
-                        Hubungkan Monitor Realtime
-                      </Button>
+                      <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          leftIcon={<Radio size={14} />}
+                          onClick={connectBridgeSseMonitor}
+                        >
+                          Monitor Bridge SSE
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leftIcon={<Radio size={14} />}
+                          onClick={connectRealtimeMonitor}
+                        >
+                          Monitor Supabase
+                        </Button>
+                      </>
                     )}
                     <Button
                       variant="tertiary"
