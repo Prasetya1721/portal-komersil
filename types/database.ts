@@ -36,6 +36,8 @@ export type OrderStatus =
   | "SELESAI"
   | "DIBATALKAN";
 
+export type PoStatus = "MENUNGGU_PO" | "PO_DIUNGGAH" | "PO_TERVERIFIKASI";
+
 export type NotifType =
   | "REMINDER"
   | "SERTIFIKAT"
@@ -202,6 +204,8 @@ export interface Submission {
   preferred_date: string | null;
   field_contact_name: string | null;
   field_contact_phone: string | null;
+  po_number?: string | null;
+  po_date?: string | null;
   form_data: Record<string, string>;
   review_note: string | null;
   submitted_at: string | null;
@@ -219,6 +223,10 @@ export interface Order {
   company_id: string;
   certificate_type_id: string;
   status: OrderStatus;
+  po_number?: string | null;
+  po_date?: string | null;
+  po_status?: PoStatus;
+  po_document_id?: string | null;
   assigned_surveyor_name: string | null;
   account_officer_id: string | null;
   scheduled_at: string | null;

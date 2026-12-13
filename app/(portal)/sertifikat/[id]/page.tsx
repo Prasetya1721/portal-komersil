@@ -115,20 +115,59 @@ function SertifikatDetailContent() {
     [cert, certificates]
   );
 
-  // Timeline Sertifikat (PRD 6.4 & desain.md 7.5): Terbit -> Reminder terkirim -> Pengajuan perpanjangan -> Sertifikat baru
+  const originatingOrder = useMemo(
+    () => (cert ? orders.find((o) => o.resulting_certificate_id === cert.id) : undefined),
+    [cert, orders]
+  );
+
+  const originatingSubmission = useMemo(
+    () =>
+      originatingOrder
+        ? submissions.find((s) => s.id === originatingOrder.submission_id)
+        : undefined,
+    [originatingOrder, submissions]
+  );
+
+  // Timeline Sertifikat (PRD 6.4 & desain.md 7.5): Permintaan -> PO -> Order -> Terbit -> Reminder -> Pengajuan perpanjangan -> Sertifikat baru
   const timelineEvents = useMemo<TimelineEvent[]>(() => {
     if (!cert) return [];
-    const list: TimelineEvent[] = [
-      {
-        id: `issue-${cert.id}`,
-        at: `${cert.issue_date}T01:00:00.000Z`,
-        title: "Sertifikat Diterbitkan",
-        description: `Nomor ${cert.certificate_number} diterbitkan oleh BKI Komersil Pontianak, berlaku s.d. ${formatDateId(
-          cert.valid_until
-        )}.`,
-        dotColor: "#0F7B3F",
-      },
-    ];
+    const list: TimelineEvent[] = [];
+
+    if (originatingSubmission) {
+      list.push({
+        id: `origin-sub-${originatingSubmission.id}`,
+        at: originatingSubmission.submitted_at ?? originatingSubmission.created_at,
+        title: `Permintaan Awal (${originatingSubmission.number ?? originatingSubmission.id})`,
+        description: originatingSubmission.po_number
+          ? `Referensi PO: ${originatingSubmission.po_number}`
+          : "Pengajuan sertifikasi diterima oleh BKI Komersil.",
+        dotColor: "#0B4A9E",
+        link: "/submission",
+      });
+    }
+
+    if (originatingOrder) {
+      list.push({
+        id: `origin-ord-${originatingOrder.id}`,
+        at: originatingOrder.completed_at ?? originatingOrder.updated_at,
+        title: `Order Inspeksi (${originatingOrder.number ?? originatingOrder.id})`,
+        description: originatingOrder.po_number
+          ? `PO ${originatingOrder.po_number} · Status: ${originatingOrder.status}`
+          : `Status Order: ${originatingOrder.status}`,
+        dotColor: "#0A2540",
+        link: "/order",
+      });
+    }
+
+    list.push({
+      id: `issue-${cert.id}`,
+      at: `${cert.issue_date}T01:00:00.000Z`,
+      title: "Sertifikat Diterbitkan",
+      description: `Nomor ${cert.certificate_number} diterbitkan oleh BKI Komersil Pontianak, berlaku s.d. ${formatDateId(
+        cert.valid_until
+      )}.`,
+      dotColor: "#0F7B3F",
+    });
 
     for (const rem of certReminders) {
       const sentIso = rem.sent_at ?? rem.scheduled_at;
@@ -206,7 +245,7 @@ function SertifikatDetailContent() {
     }
 
     return list.sort((a, b) => b.at.localeCompare(a.at));
-  }, [cert, certReminders, orders, relatedSubmissions, replacementCert]);
+  }, [cert, certReminders, orders, originatingOrder, originatingSubmission, relatedSubmissions, replacementCert]);
 
   if (!cert) {
     return (
@@ -338,6 +377,54 @@ function SertifikatDetailContent() {
               {cert.revoked_reason ?? "Tidak disebutkan."}
             </p>
           </div>
+        </div>
+      )}
+
+      {(originatingSubmission || originatingOrder) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--brand-blue-100)] bg-[var(--brand-blue-50)]/60 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-gray-800">
+            <span className="font-semibold text-[var(--primary)]">Jejak Penerbitan:</span>
+            {originatingSubmission && (
+              <Link
+                href="/submission"
+                className="tabular-nums rounded bg-white px-2 py-0.5 font-medium text-gray-900 border border-gray-200 hover:border-[var(--primary)]"
+              >
+                Permintaan {originatingSubmission.number ?? originatingSubmission.id}
+              </Link>
+            )}
+            {(originatingOrder?.po_number || originatingSubmission?.po_number) && (
+              <>
+                <span className="text-gray-400">→</span>
+                <span className="tabular-nums rounded bg-white px-2 py-0.5 font-medium text-gray-900 border border-gray-200">
+                  PO {originatingOrder?.po_number ?? originatingSubmission?.po_number}
+                </span>
+              </>
+            )}
+            {originatingOrder && (
+              <>
+                <span className="text-gray-400">→</span>
+                <Link
+                  href="/order"
+                  className="tabular-nums rounded bg-white px-2 py-0.5 font-medium text-gray-900 border border-gray-200 hover:border-[var(--primary)]"
+                >
+                  Order {originatingOrder.number ?? originatingOrder.id}
+                </Link>
+              </>
+            )}
+            <span className="text-gray-400">→</span>
+            <span className="tabular-nums rounded bg-emerald-50 px-2 py-0.5 font-semibold text-[var(--success)] border border-emerald-200">
+              Sertifikat {cert.certificate_number}
+            </span>
+          </div>
+          {originatingOrder && (
+            <Link
+              href="/order"
+              className="inline-flex items-center gap-1 font-medium text-[var(--primary)] hover:underline"
+            >
+              <span>Lihat Riwayat Order</span>
+              <ArrowUpRight size={13} />
+            </Link>
+          )}
         </div>
       )}
 

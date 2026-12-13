@@ -160,48 +160,97 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
       }
     }
 
-    const submissions: Submission[] = (raw.submissions ?? []).map((s) => ({
-      id: String(s.id),
-      number: (s.number as string | null) ?? null,
-      company_id: String(s.company_id),
-      certificate_type_id: String(s.certificate_type_id),
-      type: s.type === "PERPANJANGAN" ? "PERPANJANGAN" : "BARU",
-      renewal_of_certificate_id: (s.renewal_of_certificate_id as string | null) ?? null,
-      status: (s.status as Submission["status"]) ?? "DIKIRIM",
-      object_description: (s.object_description as string | null) ?? null,
-      location: (s.location as string | null) ?? null,
-      preferred_date: (s.preferred_date as string | null) ?? null,
-      field_contact_name: (s.field_contact_name as string | null) ?? null,
-      field_contact_phone: (s.field_contact_phone as string | null) ?? null,
-      form_data:
+    const submissions: Submission[] = (raw.submissions ?? []).map((s) => {
+      const formData =
         s.form_data && typeof s.form_data === "object"
           ? (s.form_data as Record<string, string>)
-          : {},
-      review_note: (s.review_note as string | null) ?? null,
-      submitted_at: (s.submitted_at as string | null) ?? null,
-      submitted_by: (s.submitted_by as string | null) ?? null,
-      reviewed_at: (s.reviewed_at as string | null) ?? null,
-      created_at: String(s.created_at ?? raw.server_time),
-      updated_at: String(s.updated_at ?? raw.server_time),
-      version: Number(s.version ?? 1),
-    }));
+          : {};
+      const poNumber =
+        (s.po_number as string | null) ??
+        (formData.nomor_po?.trim() || null);
+      const poDate =
+        (s.po_date as string | null) ??
+        (formData.tanggal_po?.trim() || null);
+      return {
+        id: String(s.id),
+        number: (s.number as string | null) ?? null,
+        company_id: String(s.company_id),
+        certificate_type_id: String(s.certificate_type_id),
+        type: s.type === "PERPANJANGAN" ? "PERPANJANGAN" : "BARU",
+        renewal_of_certificate_id: (s.renewal_of_certificate_id as string | null) ?? null,
+        status: (s.status as Submission["status"]) ?? "DIKIRIM",
+        object_description: (s.object_description as string | null) ?? null,
+        location: (s.location as string | null) ?? null,
+        preferred_date: (s.preferred_date as string | null) ?? null,
+        field_contact_name: (s.field_contact_name as string | null) ?? null,
+        field_contact_phone: (s.field_contact_phone as string | null) ?? null,
+        po_number: poNumber,
+        po_date: poDate,
+        form_data: formData,
+        review_note: (s.review_note as string | null) ?? null,
+        submitted_at: (s.submitted_at as string | null) ?? null,
+        submitted_by: (s.submitted_by as string | null) ?? null,
+        reviewed_at: (s.reviewed_at as string | null) ?? null,
+        created_at: String(s.created_at ?? raw.server_time),
+        updated_at: String(s.updated_at ?? raw.server_time),
+        version: Number(s.version ?? 1),
+      };
+    });
 
-    const orders: Order[] = (raw.orders ?? []).map((o) => ({
-      id: String(o.id),
-      number: (o.number as string | null) ?? null,
-      submission_id: String(o.submission_id),
-      company_id: String(o.company_id),
-      certificate_type_id: String(o.certificate_type_id),
-      status: (o.status as Order["status"]) ?? "DITERIMA",
-      assigned_surveyor_name: (o.assigned_surveyor_name as string | null) ?? null,
-      account_officer_id: (o.account_officer_id as string | null) ?? null,
-      scheduled_at: (o.scheduled_at as string | null) ?? null,
-      resulting_certificate_id: (o.resulting_certificate_id as string | null) ?? null,
-      completed_at: (o.completed_at as string | null) ?? null,
-      created_at: String(o.created_at ?? raw.server_time),
-      updated_at: String(o.updated_at ?? raw.server_time),
-      version: Number(o.version ?? 1),
-    }));
+    const subMap = new Map(submissions.map((s) => [s.id, s]));
+    const docsList = raw.certificate_documents ?? [];
+
+    const orders: Order[] = (raw.orders ?? []).map((o) => {
+      const subId = String(o.submission_id);
+      const linkedSub = subMap.get(subId);
+      const poNumber =
+        (o.po_number as string | null) ??
+        linkedSub?.po_number ??
+        null;
+      const poDate =
+        (o.po_date as string | null) ??
+        linkedSub?.po_date ??
+        null;
+      const poDoc = docsList.find(
+        (d) =>
+          (d.order_id === String(o.id) || d.submission_id === subId) &&
+          (d.document_key === "dokumen_po" || /po|purchase/i.test(d.file_name))
+      );
+      const explicitPoStatus = o.po_status as Order["po_status"] | undefined;
+      const derivedPoStatus: NonNullable<Order["po_status"]> =
+        explicitPoStatus ??
+        (o.status === "SELESAI" ||
+        o.status === "PENERBITAN" ||
+        o.status === "PEMERIKSAAN" ||
+        o.status === "PENJADWALAN"
+          ? poNumber || poDoc
+            ? "PO_TERVERIFIKASI"
+            : "PO_TERVERIFIKASI"
+          : poNumber || poDoc
+            ? "PO_DIUNGGAH"
+            : "MENUNGGU_PO");
+
+      return {
+        id: String(o.id),
+        number: (o.number as string | null) ?? null,
+        submission_id: subId,
+        company_id: String(o.company_id),
+        certificate_type_id: String(o.certificate_type_id),
+        status: (o.status as Order["status"]) ?? "DITERIMA",
+        po_number: poNumber,
+        po_date: poDate,
+        po_status: derivedPoStatus,
+        po_document_id: (o.po_document_id as string | null) ?? poDoc?.id ?? null,
+        assigned_surveyor_name: (o.assigned_surveyor_name as string | null) ?? null,
+        account_officer_id: (o.account_officer_id as string | null) ?? null,
+        scheduled_at: (o.scheduled_at as string | null) ?? null,
+        resulting_certificate_id: (o.resulting_certificate_id as string | null) ?? null,
+        completed_at: (o.completed_at as string | null) ?? null,
+        created_at: String(o.created_at ?? raw.server_time),
+        updated_at: String(o.updated_at ?? raw.server_time),
+        version: Number(o.version ?? 1),
+      };
+    });
 
     const snapshot: LocalDatabaseSnapshot = {
       companies,

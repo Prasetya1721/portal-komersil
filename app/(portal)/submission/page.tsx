@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -20,7 +21,7 @@ import {
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input, Select, Textarea } from "@/components/ui/Input";
-import { SubmissionStatusBadge } from "@/components/ui/StatusBadge";
+import { PoStatusBadge, SubmissionStatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageSkeleton } from "@/components/ui/Skeleton";
 import {
@@ -56,6 +57,7 @@ function SubmissionContent() {
     certificateTypes,
     certificates,
     submissions,
+    orders,
     documents,
     flashedIds,
     getCertificateType,
@@ -89,6 +91,8 @@ function SubmissionContent() {
   const [preferredDate, setPreferredDate] = useState("");
   const [fieldContactName, setFieldContactName] = useState("");
   const [fieldContactPhone, setFieldContactPhone] = useState("");
+  const [poNumber, setPoNumber] = useState("");
+  const [poDate, setPoDate] = useState("");
   const [dynamicFields, setDynamicFields] = useState<Record<string, string>>({});
   const [notesField, setNotesField] = useState("");
 
@@ -117,7 +121,9 @@ function SubmissionContent() {
     setPreferredDate(sub.preferred_date ?? "");
     setFieldContactName(sub.field_contact_name ?? company?.pic_name ?? "");
     setFieldContactPhone(sub.field_contact_phone ?? company?.pic_whatsapp ?? "");
-    const { catatan_tambahan, ...rest } = sub.form_data ?? {};
+    const { catatan_tambahan, nomor_po, tanggal_po, ...rest } = sub.form_data ?? {};
+    setPoNumber(sub.po_number ?? nomor_po ?? "");
+    setPoDate(sub.po_date ?? tanggal_po ?? "");
     setDynamicFields(rest);
     setNotesField(catatan_tambahan ?? "");
     setWizardError("");
@@ -143,6 +149,8 @@ function SubmissionContent() {
     setPreferredDate("");
     setFieldContactName(company?.pic_name ?? currentUser?.full_name ?? "");
     setFieldContactPhone(company?.pic_whatsapp ?? currentUser?.phone ?? "");
+    setPoNumber("");
+    setPoDate("");
     setDynamicFields({});
     setNotesField("");
     setWizardError("");
@@ -178,6 +186,8 @@ function SubmissionContent() {
             setPreferredDate("");
             setFieldContactName(company?.pic_name ?? currentUser?.full_name ?? "");
             setFieldContactPhone(company?.pic_whatsapp ?? "");
+            setPoNumber("");
+            setPoDate("");
             setDynamicFields({});
             setNotesField("");
             setWizardError("");
@@ -243,6 +253,8 @@ function SubmissionContent() {
       preferred_date: preferredDate,
       field_contact_name: fieldContactName.trim(),
       field_contact_phone: fieldContactPhone.trim(),
+      po_number: poNumber.trim(),
+      po_date: poDate,
       form_data: mergedFormData,
     });
     setSavingDraft(false);
@@ -679,6 +691,31 @@ function SubmissionContent() {
                 />
               </div>
 
+              <div className="border-t border-gray-200 pt-4 space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                    Purchase Order (PO) — Opsional saat Pengajuan
+                  </h3>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    Bila nomor PO sudah tersedia, isi di bawah ini agar langsung terhubung ke alur Order BKI Komersil. Dapat pula dilengkapi nanti pada halaman My Order.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Input
+                    label="Nomor Purchase Order (PO)"
+                    placeholder="Mis. PO/2026/0412"
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                  />
+                  <Input
+                    label="Tanggal PO"
+                    type="date"
+                    value={poDate}
+                    onChange={(e) => setPoDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
               {/* Field Dinamis berdasarkan certificate_types.submission_form_schema */}
               {(activeCertType?.submission_form_schema.fields?.length ?? 0) > 0 && (
                 <div className="border-t border-gray-200 pt-4 space-y-3">
@@ -728,6 +765,86 @@ function SubmissionContent() {
                 value={notesField}
                 onChange={(e) => setNotesField(e.target.value)}
               />
+
+              {(() => {
+                const uploadedPo = attachedDocs.find((d) => d.document_key === "dokumen_po");
+                const isUploadingPo = uploadingKey === "dokumen_po";
+                return (
+                  <div
+                    className={cn(
+                      "rounded-[var(--radius-md)] border p-4",
+                      uploadedPo ? "border-emerald-200 bg-[var(--success-bg)]/35" : "border-dashed border-gray-300 bg-gray-50/50"
+                    )}
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-gray-900">
+                            Dokumen Purchase Order (PO)
+                          </span>
+                          <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                            Opsional · Bisa menyusul di Order
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500">
+                          Unggah berkas PO bertanda tangan/stempel perusahaan jika sudah diterbitkan.
+                        </p>
+                      </div>
+
+                      <label className="inline-flex shrink-0 cursor-pointer">
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                          className="sr-only"
+                          onChange={(e) => void handleFileSelect("dokumen_po", e.target.files)}
+                        />
+                        <span className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-gray-300 bg-white px-3.5 py-2 text-xs font-medium text-gray-800 hover:bg-gray-50">
+                          <FileUp size={15} className="text-[var(--primary)]" />
+                          <span>
+                            {isUploadingPo
+                              ? "Mengunggah…"
+                              : uploadedPo
+                              ? "Ganti Berkas PO"
+                              : "Unggah PO"}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+
+                    {uploadedPo && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-gray-200 bg-white px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 size={15} className="shrink-0 text-[var(--success)]" />
+                          <span className="truncate font-medium text-gray-900">
+                            {uploadedPo.file_name}
+                          </span>
+                          <span className="tabular-nums text-gray-500 shrink-0">
+                            ({formatFileSize(uploadedPo.size_bytes)})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewDoc(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                          >
+                            <Eye size={13} />
+                            <span>Pratinjau</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeSubmissionDocument(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--danger)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-4">
                 <Button
@@ -850,6 +967,86 @@ function SubmissionContent() {
                 );
               })}
 
+              {(() => {
+                const uploadedPo = attachedDocs.find((d) => d.document_key === "dokumen_po");
+                const isUploadingPo = uploadingKey === "dokumen_po";
+                return (
+                  <div
+                    className={cn(
+                      "rounded-[var(--radius-md)] border p-4",
+                      uploadedPo ? "border-emerald-200 bg-[var(--success-bg)]/35" : "border-dashed border-gray-300 bg-gray-50/50"
+                    )}
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-gray-900">
+                            Dokumen Purchase Order (PO)
+                          </span>
+                          <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                            Opsional · Bisa menyusul di Order
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500">
+                          Unggah berkas PO bertanda tangan/stempel perusahaan jika sudah diterbitkan.
+                        </p>
+                      </div>
+
+                      <label className="inline-flex shrink-0 cursor-pointer">
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                          className="sr-only"
+                          onChange={(e) => void handleFileSelect("dokumen_po", e.target.files)}
+                        />
+                        <span className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-gray-300 bg-white px-3.5 py-2 text-xs font-medium text-gray-800 hover:bg-gray-50">
+                          <FileUp size={15} className="text-[var(--primary)]" />
+                          <span>
+                            {isUploadingPo
+                              ? "Mengunggah…"
+                              : uploadedPo
+                              ? "Ganti Berkas PO"
+                              : "Unggah PO"}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+
+                    {uploadedPo && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-gray-200 bg-white px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 size={15} className="shrink-0 text-[var(--success)]" />
+                          <span className="truncate font-medium text-gray-900">
+                            {uploadedPo.file_name}
+                          </span>
+                          <span className="tabular-nums text-gray-500 shrink-0">
+                            ({formatFileSize(uploadedPo.size_bytes)})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewDoc(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                          >
+                            <Eye size={13} />
+                            <span>Pratinjau</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeSubmissionDocument(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--danger)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-4">
                 <Button
                   variant="secondary"
@@ -917,6 +1114,15 @@ function SubmissionContent() {
                     {preferredDate ? formatDateId(preferredDate) : "Menyesuaikan jadwal BKI"}
                   </dd>
                 </div>
+                {(poNumber.trim() || poDate) && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-gray-500">Referensi Purchase Order (PO)</dt>
+                    <dd className="tabular-nums font-medium text-gray-900">
+                      {poNumber.trim() || "—"}
+                      {poDate ? ` · Tanggal ${formatDateId(poDate)}` : ""}
+                    </dd>
+                  </div>
+                )}
                 {Object.entries(dynamicFields).map(([k, v]) =>
                   v ? (
                     <div key={k}>
@@ -945,6 +1151,86 @@ function SubmissionContent() {
                   ))}
                 </ul>
               </div>
+
+              {(() => {
+                const uploadedPo = attachedDocs.find((d) => d.document_key === "dokumen_po");
+                const isUploadingPo = uploadingKey === "dokumen_po";
+                return (
+                  <div
+                    className={cn(
+                      "rounded-[var(--radius-md)] border p-4",
+                      uploadedPo ? "border-emerald-200 bg-[var(--success-bg)]/35" : "border-dashed border-gray-300 bg-gray-50/50"
+                    )}
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-gray-900">
+                            Dokumen Purchase Order (PO)
+                          </span>
+                          <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                            Opsional · Bisa menyusul di Order
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500">
+                          Unggah berkas PO bertanda tangan/stempel perusahaan jika sudah diterbitkan.
+                        </p>
+                      </div>
+
+                      <label className="inline-flex shrink-0 cursor-pointer">
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                          className="sr-only"
+                          onChange={(e) => void handleFileSelect("dokumen_po", e.target.files)}
+                        />
+                        <span className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-gray-300 bg-white px-3.5 py-2 text-xs font-medium text-gray-800 hover:bg-gray-50">
+                          <FileUp size={15} className="text-[var(--primary)]" />
+                          <span>
+                            {isUploadingPo
+                              ? "Mengunggah…"
+                              : uploadedPo
+                              ? "Ganti Berkas PO"
+                              : "Unggah PO"}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+
+                    {uploadedPo && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-gray-200 bg-white px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 size={15} className="shrink-0 text-[var(--success)]" />
+                          <span className="truncate font-medium text-gray-900">
+                            {uploadedPo.file_name}
+                          </span>
+                          <span className="tabular-nums text-gray-500 shrink-0">
+                            ({formatFileSize(uploadedPo.size_bytes)})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewDoc(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                          >
+                            <Eye size={13} />
+                            <span>Pratinjau</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeSubmissionDocument(uploadedPo.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--danger)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-4">
                 <Button
@@ -1033,8 +1319,45 @@ function SubmissionContent() {
             const originCert = sub.renewal_of_certificate_id
               ? certificates.find((c) => c.id === sub.renewal_of_certificate_id)
               : undefined;
+            const linkedOrder = orders.find((o) => o.submission_id === sub.id);
+            const linkedCert = linkedOrder?.resulting_certificate_id
+              ? certificates.find((c) => c.id === linkedOrder.resulting_certificate_id)
+              : undefined;
+            const poNumberDisplay =
+              linkedOrder?.po_number ?? sub.po_number ?? sub.form_data?.nomor_po ?? null;
+            const hasPoAttached = documents.some(
+              (d) =>
+                (d.submission_id === sub.id || (linkedOrder && d.order_id === linkedOrder.id)) &&
+                (d.document_key === "dokumen_po" || /po|purchase/i.test(d.file_name))
+            );
+            const derivedPoStatus =
+              linkedOrder?.po_status ??
+              (poNumberDisplay || hasPoAttached ? "PO_DIUNGGAH" : "MENUNGGU_PO");
             const canEdit =
               !isViewer && (sub.status === "DRAF" || sub.status === "PERLU_PERBAIKAN");
+
+            const pipelineSteps = [
+              {
+                label: "Permintaan",
+                done: sub.status !== "DRAF",
+                active: sub.status === "DIKIRIM" || sub.status === "DITINJAU" || sub.status === "PERLU_PERBAIKAN",
+              },
+              {
+                label: "PO",
+                done: derivedPoStatus === "PO_TERVERIFIKASI" || Boolean(poNumberDisplay) || hasPoAttached,
+                active: Boolean(linkedOrder) && derivedPoStatus === "MENUNGGU_PO",
+              },
+              {
+                label: "Order",
+                done: Boolean(linkedOrder && linkedOrder.status !== "DITERIMA"),
+                active: Boolean(linkedOrder && linkedOrder.status !== "SELESAI"),
+              },
+              {
+                label: "Sertifikat",
+                done: Boolean(linkedCert),
+                active: Boolean(linkedOrder && linkedOrder.status === "PENERBITAN"),
+              },
+            ];
 
             return (
               <Card
@@ -1052,6 +1375,9 @@ function SubmissionContent() {
                           {sub.number ?? "DRAF"}
                         </span>
                         <SubmissionStatusBadge status={sub.status} />
+                        {(linkedOrder || poNumberDisplay || hasPoAttached) && (
+                          <PoStatusBadge status={derivedPoStatus} />
+                        )}
                         <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700">
                           {sub.type === "PERPANJANGAN" ? "Perpanjangan" : "Pengajuan Baru"}
                         </span>
@@ -1066,18 +1392,69 @@ function SubmissionContent() {
                       </p>
                     </div>
 
-                    {canEdit && (
-                      <Button
-                        variant={sub.status === "PERLU_PERBAIKAN" ? "primary" : "secondary"}
-                        size="sm"
-                        onClick={() =>
-                          loadSubmissionIntoWizard(sub, Boolean(sub.renewal_of_certificate_id))
-                        }
-                      >
-                        {sub.status === "PERLU_PERBAIKAN"
-                          ? "Perbaiki & Unggah Ulang"
-                          : "Lanjutkan Draf"}
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEdit && (
+                        <Button
+                          variant={sub.status === "PERLU_PERBAIKAN" ? "primary" : "secondary"}
+                          size="sm"
+                          onClick={() =>
+                            loadSubmissionIntoWizard(sub, Boolean(sub.renewal_of_certificate_id))
+                          }
+                        >
+                          {sub.status === "PERLU_PERBAIKAN"
+                            ? "Perbaiki & Unggah Ulang"
+                            : "Lanjutkan Draf"}
+                        </Button>
+                      )}
+                      {linkedOrder && !linkedCert && (
+                        <Link
+                          href="/order"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
+                        >
+                          <span>
+                            {derivedPoStatus === "MENUNGGU_PO" ? "Unggah PO / Order" : "Pantau Order"}
+                          </span>
+                          <ArrowRight size={13} />
+                        </Link>
+                      )}
+                      {linkedCert && (
+                        <Link
+                          href={`/sertifikat/${linkedCert.id}`}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-md)] bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[var(--success)] hover:bg-emerald-100"
+                        >
+                          <span>Sertifikat {linkedCert.certificate_number}</span>
+                          <ArrowRight size={13} />
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Mini-pipeline Permintaan -> PO -> Order -> Sertifikat */}
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-sm)] border border-gray-100 bg-gray-50/70 px-3 py-2 text-[11px]">
+                    {pipelineSteps.map((pStep, idx) => (
+                      <React.Fragment key={pStep.label}>
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium",
+                            pStep.done
+                              ? "bg-emerald-100/80 text-[var(--success)]"
+                              : pStep.active
+                                ? "bg-sky-100 text-[var(--primary)]"
+                                : "bg-gray-200/70 text-gray-500"
+                          )}
+                        >
+                          {pStep.done && <Check size={11} />}
+                          <span>{pStep.label}</span>
+                        </span>
+                        {idx < pipelineSteps.length - 1 && (
+                          <ArrowRight size={11} className="text-gray-400" />
+                        )}
+                      </React.Fragment>
+                    ))}
+                    {linkedOrder?.number && (
+                      <span className="ml-auto tabular-nums font-medium text-gray-600">
+                        Order: {linkedOrder.number}
+                      </span>
                     )}
                   </div>
 
@@ -1089,6 +1466,12 @@ function SubmissionContent() {
                     <p>
                       <span className="text-gray-500">Lokasi:</span> {sub.location ?? "—"}
                     </p>
+                    {poNumberDisplay && (
+                      <p className="tabular-nums">
+                        <span className="text-gray-500">Nomor PO:</span>{" "}
+                        <strong>{poNumberDisplay}</strong>
+                      </p>
+                    )}
                     {originCert && (
                       <p className="tabular-nums">
                         <span className="text-gray-500">Sertifikat Asal:</span>{" "}

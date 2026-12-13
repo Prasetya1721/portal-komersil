@@ -7,21 +7,30 @@ import {
   Calendar,
   Check,
   ClipboardList,
+  Eye,
+  FileUp,
   Mail,
   Phone,
+  ReceiptText,
   Sparkles,
   UserCheck,
 } from "lucide-react";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
-import { OrderStatusBadge } from "@/components/ui/StatusBadge";
+import { Dialog } from "@/components/ui/Dialog";
+import { Input, Textarea } from "@/components/ui/Input";
+import { OrderStatusBadge, PoStatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
+import {
+  DocumentPreviewDialog,
+  type PreviewDocumentState,
+} from "@/components/portal/DocumentPreviewDialog";
 import { usePortal } from "@/lib/portal-context";
-import { cn, formatDateTimeWib } from "@/lib/utils";
-import type { OrderStatus } from "@/types/database";
+import { cn, formatDateId, formatDateTimeWib, formatFileSize } from "@/lib/utils";
+import type { Order, OrderStatus } from "@/types/database";
 
 const ORDER_STAGES: Array<{ key: OrderStatus; label: string }> = [
-  { key: "DITERIMA", label: "Diterima" },
+  { key: "DITERIMA", label: "Order Diterima" },
   { key: "PENJADWALAN", label: "Penjadwalan" },
   { key: "PEMERIKSAAN", label: "Pemeriksaan / Inspeksi" },
   { key: "PENERBITAN", label: "Penerbitan Sertifikat" },
@@ -30,20 +39,71 @@ const ORDER_STAGES: Array<{ key: OrderStatus; label: string }> = [
 
 export default function MyOrderPage() {
   const {
+    currentUser,
     company,
     isParentCompany,
     getCompanyName,
+    todayWib,
     orders,
     orderHistory,
     submissions,
+    documents,
     certificates,
     flashedIds,
     isSupabaseMode,
     getCertificateType,
+    submitOrderPo,
+    createSignedDocumentUrl,
     simulateAdvanceActiveOrder,
   } = usePortal();
 
+  const isViewer = currentUser?.role === "company_viewer";
   const [statusFilter, setStatusFilter] = useState("");
+  const [poDialogOrder, setPoDialogOrder] = useState<Order | null>(null);
+  const [poNumber, setPoNumber] = useState("");
+  const [poDate, setPoDate] = useState("");
+  const [poFile, setPoFile] = useState<File | null>(null);
+  const [poNote, setPoNote] = useState("");
+  const [poError, setPoError] = useState("");
+  const [poSubmitting, setPoSubmitting] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentState | null>(null);
+
+  function openPoModal(ord: Order) {
+    const sub = submissions.find((s) => s.id === ord.submission_id);
+    setPoDialogOrder(ord);
+    setPoNumber(ord.po_number ?? sub?.po_number ?? sub?.form_data?.nomor_po ?? "");
+    setPoDate(ord.po_date ?? sub?.po_date ?? sub?.form_data?.tanggal_po ?? todayWib);
+    setPoFile(null);
+    setPoNote("");
+    setPoError("");
+  }
+
+  async function handleSubmitPo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!poDialogOrder) return;
+    setPoError("");
+    setPoSubmitting(true);
+    const res = await submitOrderPo({
+      orderId: poDialogOrder.id,
+      poNumber,
+      poDate,
+      file: poFile,
+      note: poNote,
+    });
+    setPoSubmitting(false);
+    if (!res.ok) {
+      setPoError(res.error ?? "Gagal mengirim Purchase Order.");
+      return;
+    }
+    setPoDialogOrder(null);
+  }
+
+  async function handlePreviewPoDoc(docId: string) {
+    const res = await createSignedDocumentUrl(docId);
+    if (res.ok && res.data) {
+      setPreviewDoc(res.data);
+    }
+  }
 
   const filtered = useMemo(
     () => orders.filter((o) => (statusFilter ? o.status === statusFilter : true)),
@@ -99,7 +159,48 @@ export default function MyOrderPage() {
             const resultingCert = ord.resulting_certificate_id
               ? certificates.find((c) => c.id === ord.resulting_certificate_id)
               : undefined;
+            const resolvedPoNumber =
+              ord.po_number ?? sub?.po_number ?? sub?.form_data?.nomor_po ?? null;
+            const resolvedPoDate =
+              ord.po_date ?? sub?.po_date ?? sub?.form_data?.tanggal_po ?? null;
+            const poDoc = documents.find(
+              (d) =>
+                (ord.po_document_id && d.id === ord.po_document_id) ||
+                (d.order_id === ord.id && d.document_key === "dokumen_po") ||
+                (d.submission_id === ord.submission_id && d.document_key === "dokumen_po")
+            );
+            const resolvedPoStatus =
+              ord.po_status ??
+              (ord.status !== "DITERIMA"
+                ? "PO_TERVERIFIKASI"
+                : resolvedPoNumber || poDoc
+                  ? "PO_DIUNGGAH"
+                  : "MENUNGGU_PO");
             const stageIdx = ORDER_STAGES.findIndex((s) => s.key === ord.status);
+
+            const pipelineStages = [
+              {
+                key: "PERMINTAAN",
+                label: "Permintaan Disetujui",
+                completed: true,
+                current: false,
+              },
+              {
+                key: "PO",
+                label: "Konfirmasi PO",
+                completed: resolvedPoStatus === "PO_TERVERIFIKASI" || ord.status !== "DITERIMA",
+                current: ord.status === "DITERIMA",
+              },
+              ...ORDER_STAGES.slice(1).map((st, offset) => {
+                const realIdx = offset + 1;
+                return {
+                  key: st.key,
+                  label: st.label,
+                  completed: stageIdx > realIdx || ord.status === "SELESAI",
+                  current: stageIdx === realIdx && ord.status !== "SELESAI",
+                };
+              }),
+            ];
 
             return (
               <Card
@@ -110,9 +211,10 @@ export default function MyOrderPage() {
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="tabular-nums text-base font-bold text-gray-900">
-                        {ord.number}
+                        {ord.number ?? ord.id}
                       </span>
                       <OrderStatusBadge status={ord.status} />
+                      <PoStatusBadge status={resolvedPoStatus} />
                       {isParentCompany && (
                         <span className="rounded bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">
                           {getCompanyName(ord.company_id)}
@@ -130,6 +232,19 @@ export default function MyOrderPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {!isViewer &&
+                      ord.status !== "SELESAI" &&
+                      ord.status !== "DIBATALKAN" &&
+                      resolvedPoStatus !== "PO_TERVERIFIKASI" && (
+                        <Button
+                          variant={resolvedPoStatus === "MENUNGGU_PO" ? "primary" : "secondary"}
+                          size="sm"
+                          leftIcon={<ReceiptText size={14} />}
+                          onClick={() => openPoModal(ord)}
+                        >
+                          {resolvedPoNumber ? "Perbarui PO" : "Kirim / Unggah PO"}
+                        </Button>
+                      )}
                     {!isSupabaseMode &&
                       ord.status !== "SELESAI" &&
                       ord.status !== "DIBATALKAN" && (
@@ -157,17 +272,17 @@ export default function MyOrderPage() {
                 </CardHeader>
 
                 <CardBody className="space-y-6">
-                  {/* Progres 5 Tahap Order (PRD 6.8) */}
+                  {/* Progres Jalur End-to-End: Permintaan -> PO -> Order -> Sertifikat */}
                   {ord.status !== "DIBATALKAN" && (
-                    <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-                      {ORDER_STAGES.map((st, idx) => {
-                        const completed = stageIdx > idx || ord.status === "SELESAI";
-                        const current = stageIdx === idx && ord.status !== "SELESAI";
+                    <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                      {pipelineStages.map((st, idx) => {
+                        const completed = st.completed;
+                        const current = st.current;
                         return (
                           <li
                             key={st.key}
                             className={cn(
-                              "flex items-center gap-2.5 rounded-[var(--radius-sm)] border px-3 py-2 text-xs",
+                              "flex items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs",
                               completed
                                 ? "border-emerald-200 bg-[var(--success-bg)]/60 text-[var(--success)] font-semibold"
                                 : current
@@ -193,6 +308,60 @@ export default function MyOrderPage() {
                       })}
                     </ol>
                   )}
+
+                  {/* Informasi Purchase Order (PO) */}
+                  <div
+                    className={cn(
+                      "flex flex-col gap-3 rounded-[var(--radius-md)] border p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between",
+                      resolvedPoStatus === "MENUNGGU_PO"
+                        ? "border-amber-300 bg-[var(--warning-bg)]/60"
+                        : "border-gray-200 bg-white"
+                    )}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ReceiptText size={14} className="text-[var(--primary)]" />
+                        <span className="font-semibold text-gray-900">Purchase Order (PO)</span>
+                        <PoStatusBadge status={resolvedPoStatus} />
+                      </div>
+                      <p className="tabular-nums text-gray-700">
+                        Nomor PO: <strong>{resolvedPoNumber ?? "Belum diisi"}</strong>
+                        {resolvedPoDate ? ` · Tanggal ${formatDateId(resolvedPoDate)}` : ""}
+                        {poDoc ? ` · Lampiran: ${poDoc.file_name}` : ""}
+                      </p>
+                      {resolvedPoStatus === "MENUNGGU_PO" && (
+                        <p className="text-[var(--warning)]">
+                          Pengajuan telah disetujui menjadi Order. Silakan kirim nomor dan dokumen PO agar penjadwalan inspeksi dapat diproses.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {poDoc && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leftIcon={<Eye size={14} />}
+                          onClick={() => void handlePreviewPoDoc(poDoc.id)}
+                        >
+                          Pratinjau PO
+                        </Button>
+                      )}
+                      {!isViewer &&
+                        ord.status !== "SELESAI" &&
+                        ord.status !== "DIBATALKAN" &&
+                        resolvedPoStatus !== "PO_TERVERIFIKASI" && (
+                          <Button
+                            variant={resolvedPoStatus === "MENUNGGU_PO" ? "primary" : "secondary"}
+                            size="sm"
+                            leftIcon={<FileUp size={14} />}
+                            onClick={() => openPoModal(ord)}
+                          >
+                            {resolvedPoNumber ? "Ubah / Unggah PO" : "Lengkapi PO"}
+                          </Button>
+                        )}
+                    </div>
+                  </div>
 
                   {/* Informasi Jadwal Kunjungan, Petugas, & Account Officer */}
                   <div className="grid grid-cols-1 gap-4 rounded-[var(--radius-md)] border border-gray-200 bg-gray-50/70 p-4 sm:grid-cols-3 text-xs">
@@ -273,6 +442,84 @@ export default function MyOrderPage() {
           })}
         </div>
       )}
+
+      <Dialog
+        open={Boolean(poDialogOrder)}
+        onClose={() => setPoDialogOrder(null)}
+        title={`Kirim / Unggah PO — ${poDialogOrder?.number ?? ""}`}
+        description="Nomor dan dokumen PO diteruskan ke sistem internal BKI Komersil untuk mengonfirmasi penjadwalan order."
+      >
+        <form onSubmit={(e) => void handleSubmitPo(e)} className="space-y-4">
+          {poError && (
+            <div className="rounded-[var(--radius-sm)] border border-red-200 bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
+              {poError}
+            </div>
+          )}
+
+          <Input
+            label="Nomor Purchase Order (PO)"
+            required
+            placeholder="Mis. PO/KMS/2026/0510"
+            value={poNumber}
+            onChange={(e) => setPoNumber(e.target.value)}
+          />
+
+          <Input
+            label="Tanggal Purchase Order (PO)"
+            type="date"
+            required
+            value={poDate}
+            onChange={(e) => setPoDate(e.target.value)}
+          />
+
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">
+              Dokumen Purchase Order (PDF / JPG / PNG, maks. 20 MB)
+            </label>
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+              onChange={(e) => setPoFile(e.target.files?.[0] ?? null)}
+              className="block w-full text-xs text-gray-700 file:mr-3 file:rounded-[var(--radius-md)] file:border file:border-gray-300 file:bg-gray-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-gray-800 hover:file:bg-gray-100"
+            />
+            {poFile && (
+              <p className="mt-1 text-[11px] text-gray-600">
+                Terpilih: <strong>{poFile.name}</strong> ({formatFileSize(poFile.size)})
+              </p>
+            )}
+          </div>
+
+          <Textarea
+            label="Catatan PO (Opsional)"
+            placeholder="Mis. PO telah ditandatangani manajemen, siap untuk dijadwalkan survei."
+            value={poNote}
+            onChange={(e) => setPoNote(e.target.value)}
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setPoDialogOrder(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={poSubmitting}
+              loadingText="Mengirim PO…"
+              leftIcon={<FileUp size={14} />}
+            >
+              Simpan &amp; Kirim PO
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <DocumentPreviewDialog preview={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>
   );
 }

@@ -21,6 +21,7 @@ import type {
   DocCategory,
   OrderStatus,
   PortalRole,
+  PoStatus,
   SubmissionStatus,
   UserStatus,
 } from "@/types/database";
@@ -230,6 +231,35 @@ export function ChangeRequestBadge({ status }: { status: ChangeRequestStatus }) 
       className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
     >
       {m.label}
+    </span>
+  );
+}
+
+const PO_STATUS_META: Record<
+  PoStatus,
+  { label: string; bg: string; fg: string; Icon: React.ComponentType<{ size?: number }> }
+> = {
+  MENUNGGU_PO: { label: "Menunggu PO", bg: "#FFF4DB", fg: "#9A5B00", Icon: Clock },
+  PO_DIUNGGAH: { label: "PO Diunggah", bg: "#E3EEFB", fg: "#0B4A9E", Icon: Send },
+  PO_TERVERIFIKASI: {
+    label: "PO Terverifikasi",
+    bg: "#E7F6EC",
+    fg: "#0F7B3F",
+    Icon: CheckCircle2,
+  },
+};
+
+export function PoStatusBadge({ status }: { status?: PoStatus | null }) {
+  const resolved: PoStatus = status ?? "MENUNGGU_PO";
+  const m = PO_STATUS_META[resolved];
+  const Icon = m.Icon;
+  return (
+    <span
+      style={{ backgroundColor: m.bg, color: m.fg }}
+      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
+    >
+      <Icon size={12} />
+      <span>{m.label}</span>
     </span>
   );
 }

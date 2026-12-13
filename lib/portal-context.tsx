@@ -24,6 +24,7 @@ import type {
   PortalReminderLog,
   PortalRole,
   PortalUser,
+  PoStatus,
   RealtimeConnectionState,
   ReminderChannel,
   SecurityActivityEntry,
@@ -50,7 +51,7 @@ import {
 import { buildSamplePdfBlob } from "@/lib/pdf-preview";
 import { ToastViewport, type ToastItem } from "@/components/ui/Toast";
 
-const STORAGE_DB_KEY = "certtrack_portal_db_v2";
+const STORAGE_DB_KEY = "certtrack_portal_db_v3";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
@@ -75,7 +76,17 @@ export interface SubmissionDraftInput {
   preferred_date: string;
   field_contact_name: string;
   field_contact_phone: string;
+  po_number?: string;
+  po_date?: string;
   form_data: Record<string, string>;
+}
+
+export interface OrderPoInput {
+  orderId: string;
+  poNumber: string;
+  poDate: string;
+  file?: File | null;
+  note?: string;
 }
 
 interface SignedUrlResult {
@@ -233,6 +244,7 @@ interface PortalContextValue {
   ) => Promise<{ ok: boolean; doc?: CertificateDocument; error?: string }>;
   removeSubmissionDocument: (docId: string) => Promise<{ ok: boolean; error?: string }>;
   submitSubmission: (submissionId: string) => Promise<{ ok: boolean; error?: string }>;
+  submitOrderPo: (input: OrderPoInput) => Promise<{ ok: boolean; error?: string }>;
 
   // Notifikasi
   markNotificationRead: (notifId: string) => Promise<void>;
@@ -520,6 +532,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       scheduled_at: (o.scheduled_at as string | null) ?? null,
       resulting_certificate_id: (o.resulting_certificate_id as string | null) ?? null,
       completed_at: (o.completed_at as string | null) ?? null,
+      po_number: (o.po_number as string | null) ?? null,
+      po_date: (o.po_date as string | null) ?? null,
+      po_status: (o.po_status as PoStatus | null) ?? undefined,
+      po_document_id: (o.po_document_id as string | null) ?? null,
       created_at: String(o.created_at ?? new Date().toISOString()),
       updated_at: String(o.updated_at ?? new Date().toISOString()),
       version: Number(o.version ?? 1),
@@ -538,6 +554,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       reminders: (remRes.data ?? []) as PortalReminderLog[],
       submissions: ((subsRes.data ?? []) as Submission[]).map((s) => ({
         ...s,
+        po_number: s.po_number ?? (s.form_data?.nomor_po || null),
+        po_date: s.po_date ?? (s.form_data?.tanggal_po || null),
         form_data: s.form_data ?? {},
       })),
       orders: mappedOrders,
@@ -570,7 +588,39 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (!json.ok || !json.snapshot) return false;
 
       const snap = json.snapshot;
-      setDb(snap);
+      setDb((prev) => {
+        if (!prev) return snap;
+        const remoteSubIds = new Set(snap.submissions.map((s) => s.id));
+        const localDrafts = prev.submissions.filter(
+          (s) => s.status === "DRAF" && !remoteSubIds.has(s.id)
+        );
+        const localDraftIds = new Set(localDrafts.map((s) => s.id));
+        const remoteDocIds = new Set(snap.documents.map((d) => d.id));
+        const localPreservedDocs = prev.documents.filter(
+          (d) =>
+            !remoteDocIds.has(d.id) &&
+            ((d.submission_id && localDraftIds.has(d.submission_id)) ||
+              (d.order_id && d.document_key === "dokumen_po"))
+        );
+        const mergedOrders = snap.orders.map((remoteOrder) => {
+          if (remoteOrder.po_number || remoteOrder.po_document_id) return remoteOrder;
+          const localOrder = prev.orders.find((lo) => lo.id === remoteOrder.id);
+          if (!localOrder?.po_number && !localOrder?.po_document_id) return remoteOrder;
+          return {
+            ...remoteOrder,
+            po_number: localOrder.po_number,
+            po_date: localOrder.po_date,
+            po_status: localOrder.po_status,
+            po_document_id: localOrder.po_document_id,
+          };
+        });
+        return {
+          ...snap,
+          submissions: [...localDrafts, ...snap.submissions],
+          documents: [...localPreservedDocs, ...snap.documents],
+          orders: mergedOrders,
+        };
+      });
 
       const storedUid = localStorage.getItem(STORAGE_USER_KEY);
       let nextUid: string | null = null;
@@ -1977,6 +2027,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             ? selectedCompanyId
             : currentUser.company_id);
 
+      const poNumberClean = (input.po_number ?? input.form_data.nomor_po ?? "").trim() || null;
+      const poDateClean = (input.po_date ?? input.form_data.tanggal_po ?? "").trim() || null;
+      const mergedFormData: Record<string, string> = { ...input.form_data };
+      if (poNumberClean) mergedFormData.nomor_po = poNumberClean;
+      else delete mergedFormData.nomor_po;
+      if (poDateClean) mergedFormData.tanggal_po = poDateClean;
+      else delete mergedFormData.tanggal_po;
+
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
         if (!supabase) return { ok: false, error: "Koneksi Supabase belum siap." };
@@ -1993,7 +2051,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               preferred_date: input.preferred_date || null,
               field_contact_name: input.field_contact_name,
               field_contact_phone: input.field_contact_phone,
-              form_data: input.form_data,
+              po_number: poNumberClean,
+              po_date: poDateClean,
+              form_data: mergedFormData,
             })
             .eq("id", existing.id)
             .select("*")
@@ -2016,7 +2076,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               preferred_date: input.preferred_date || null,
               field_contact_name: input.field_contact_name,
               field_contact_phone: input.field_contact_phone,
-              form_data: input.form_data,
+              po_number: poNumberClean,
+              po_date: poDateClean,
+              form_data: mergedFormData,
             })
             .select("*")
             .single();
@@ -2040,7 +2102,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             preferred_date: input.preferred_date || null,
             field_contact_name: input.field_contact_name,
             field_contact_phone: input.field_contact_phone,
-            form_data: input.form_data,
+            po_number: poNumberClean,
+            po_date: poDateClean,
+            form_data: mergedFormData,
             updated_at: nowIso,
             version: existing.version + 1,
           }
@@ -2058,7 +2122,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             preferred_date: input.preferred_date || null,
             field_contact_name: input.field_contact_name,
             field_contact_phone: input.field_contact_phone,
-            form_data: input.form_data,
+            po_number: poNumberClean,
+            po_date: poDateClean,
+            form_data: mergedFormData,
             review_note: null,
             submitted_at: null,
             submitted_by: null,
@@ -2210,8 +2276,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
 
       const certType = getCertificateType(sub.certificate_type_id);
+      const attachedDocs = documents.filter((d) => d.submission_id === submissionId);
       if (certType) {
-        const attachedDocs = documents.filter((d) => d.submission_id === submissionId);
         const missing = certType.required_documents.filter(
           (req) => req.required && !attachedDocs.some((d) => d.document_key === req.key)
         );
@@ -2222,6 +2288,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           };
         }
       }
+
+      const poNumberClean = (sub.po_number ?? sub.form_data?.nomor_po ?? "").trim() || null;
+      const poDateClean = (sub.po_date ?? sub.form_data?.tanggal_po ?? "").trim() || null;
+      const syncedFormData: Record<string, string> = { ...(sub.form_data ?? {}) };
+      if (poNumberClean) syncedFormData.nomor_po = poNumberClean;
+      if (poDateClean) syncedFormData.tanggal_po = poDateClean;
 
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
@@ -2248,7 +2320,15 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               preferred_date: sub.preferred_date,
               field_contact_name: sub.field_contact_name,
               field_contact_phone: sub.field_contact_phone,
-              form_data: sub.form_data,
+              po_number: poNumberClean,
+              po_date: poDateClean,
+              form_data: syncedFormData,
+              documents: attachedDocs.map((d) => ({
+                document_key: d.document_key ?? "lampiran",
+                file_name: d.file_name,
+                mime: d.mime,
+                size_bytes: d.size_bytes,
+              })),
               submitted_by_name: currentUser.full_name,
             },
           }),
@@ -2280,13 +2360,18 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               )
             : prev.certificates;
 
+          const subCompany = prev.companies.find((c) => c.id === sub.company_id);
+          const recipientCompanyIds = new Set<string>([sub.company_id]);
+          if (subCompany?.parent_company_id) {
+            recipientCompanyIds.add(subCompany.parent_company_id);
+          }
           const companyActiveUsers = prev.users.filter(
-            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+            (u) => recipientCompanyIds.has(u.company_id) && u.status === "aktif"
           );
           const newNotifs: PortalNotification[] = companyActiveUsers.map((u) => ({
             id: makeId("notif"),
             audience: "PORTAL",
-            company_id: currentUser.company_id,
+            company_id: u.company_id,
             user_id: u.id,
             type: "SUBMISSION",
             title: `Pengajuan ${sub.number} berhasil dikirim ke BKI Komersil`,
@@ -2306,6 +2391,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
                 ? {
                     ...s,
                     status: "DIKIRIM",
+                    po_number: poNumberClean,
+                    po_date: poDateClean,
+                    form_data: syncedFormData,
                     submitted_at: nowIso,
                     submitted_by: currentUser.id,
                     updated_at: nowIso,
@@ -2324,6 +2412,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       );
 
       appendSecurityLog(currentUser.id, "Kirim Submission", `${sub.number} (${sub.type})`);
+      if (isBridgeMode) {
+        void loadBridgeSnapshot(true);
+      }
       return { ok: true };
     },
     [
@@ -2333,8 +2424,243 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       getCertificateType,
       isBridgeMode,
       isSupabaseMode,
+      loadBridgeSnapshot,
       persistSnapshot,
       submissions,
+    ]
+  );
+
+  const submitOrderPo = useCallback(
+    async (input: OrderPoInput) => {
+      if (!currentUser || currentUser.role === "company_viewer") {
+        return { ok: false, error: "Peran Viewer tidak dapat mengirim atau mengunggah Purchase Order." };
+      }
+
+      const cleanPoNumber = input.poNumber.trim();
+      const cleanPoDate = input.poDate.trim();
+      if (!cleanPoNumber || !cleanPoDate) {
+        return { ok: false, error: "Nomor PO dan Tanggal PO wajib diisi." };
+      }
+
+      const targetOrder = orders.find(
+        (o) => o.id === input.orderId && accessibleIdSet.has(o.company_id)
+      );
+      if (!targetOrder) {
+        return { ok: false, error: "Order tidak ditemukan atau tidak termasuk cakupan perusahaan Anda." };
+      }
+      if (targetOrder.status === "SELESAI" || targetOrder.status === "DIBATALKAN") {
+        return { ok: false, error: "Order sudah selesai atau dibatalkan sehingga PO tidak dapat diperbarui." };
+      }
+
+      const file = input.file ?? null;
+      if (file) {
+        if (!ALLOWED_UPLOAD_MIMES.includes(file.type)) {
+          return {
+            ok: false,
+            error: "Format berkas PO tidak didukung. Unggah berkas PDF, JPG, atau PNG.",
+          };
+        }
+        if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+          return {
+            ok: false,
+            error: "Ukuran berkas PO melebihi batas maksimum 20 MB.",
+          };
+        }
+      }
+
+      const docId = makeId("doc");
+      const safeName = file ? file.name.replace(/[^a-zA-Z0-9._-]/g, "_") : null;
+      const filePath =
+        file && safeName ? `${targetOrder.company_id}/po/${targetOrder.id}/${docId}-${safeName}` : null;
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) return { ok: false, error: "Koneksi Supabase belum siap." };
+        if (file && filePath) {
+          const { error: upErr } = await supabase.storage
+            .from("submission-docs")
+            .upload(filePath, file);
+          if (upErr) return { ok: false, error: upErr.message };
+        }
+        const { error: rpcErr } = await supabase.rpc("portal_submit_order_po", {
+          p_order_id: targetOrder.id,
+          p_po_number: cleanPoNumber,
+          p_po_date: cleanPoDate,
+          p_file_path: filePath,
+          p_file_name: file?.name ?? null,
+          p_mime: file?.type ?? null,
+          p_size_bytes: file?.size ?? null,
+        });
+        if (rpcErr) return { ok: false, error: rpcErr.message };
+        await loadSupabaseSnapshot(true);
+        appendSecurityLog(currentUser.id, "Kirim PO Order", `${targetOrder.number ?? targetOrder.id} · ${cleanPoNumber}`);
+        return { ok: true };
+      }
+
+      if (isBridgeMode) {
+        const pushRes = await fetch("/api/sync/push", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event: "sync.request",
+            data: {
+              type: "order.po_submitted",
+              order_id: targetOrder.id,
+              order_number: targetOrder.number,
+              submission_id: targetOrder.submission_id,
+              company_id: targetOrder.company_id,
+              po_number: cleanPoNumber,
+              po_date: cleanPoDate,
+              po_status: "PO_DIUNGGAH",
+              po_document_name: file?.name ?? null,
+              note: input.note?.trim() || null,
+              submitted_by_name: currentUser.full_name,
+            },
+          }),
+        });
+        if (!pushRes.ok) {
+          const errPayload = await pushRes.json().catch(() => null);
+          return {
+            ok: false,
+            error:
+              errPayload?.error ??
+              "Gagal mengirim pembaruan Purchase Order ke Web Database BKI.",
+          };
+        }
+      }
+
+      if (file) {
+        uploadedBlobUrlsRef.current[docId] = URL.createObjectURL(file);
+      }
+
+      const nowIso = new Date().toISOString();
+      const poNote =
+        input.note?.trim() ||
+        `Purchase Order ${cleanPoNumber} (${cleanPoDate})${file ? ` dengan lampiran ${file.name}` : ""} dikirim oleh ${currentUser.full_name}.`;
+
+      persistSnapshot(
+        (prev) => {
+          const nextDocs =
+            file && filePath
+              ? [
+                  {
+                    id: docId,
+                    company_id: targetOrder.company_id,
+                    certificate_id: targetOrder.resulting_certificate_id,
+                    submission_id: targetOrder.submission_id,
+                    order_id: targetOrder.id,
+                    document_key: "dokumen_po",
+                    category: "DIUNGGAH_CUSTOMER" as const,
+                    file_path: filePath,
+                    file_name: file.name,
+                    mime: file.type,
+                    size_bytes: file.size,
+                    version_no: 1,
+                    visible_in_portal: true,
+                    uploaded_side: "PORTAL" as const,
+                    created_at: nowIso,
+                  },
+                  ...prev.documents.filter(
+                    (d) => !(d.order_id === targetOrder.id && d.document_key === "dokumen_po")
+                  ),
+                ]
+              : prev.documents;
+
+          const resolvedPoDocId = file ? docId : targetOrder.po_document_id ?? null;
+          const maxHistId = prev.orderHistory.reduce((m, h) => Math.max(m, h.id), 0);
+
+          const ordCompany = prev.companies.find((c) => c.id === targetOrder.company_id);
+          const recipientCompanyIds = new Set<string>([targetOrder.company_id]);
+          if (ordCompany?.parent_company_id) {
+            recipientCompanyIds.add(ordCompany.parent_company_id);
+          }
+          const newNotifs: PortalNotification[] = prev.users
+            .filter((u) => recipientCompanyIds.has(u.company_id) && u.status === "aktif")
+            .map((u) => ({
+              id: makeId("notif"),
+              audience: "PORTAL",
+              company_id: u.company_id,
+              user_id: u.id,
+              type: "ORDER",
+              title: `PO ${cleanPoNumber} dikirim untuk Order ${targetOrder.number ?? targetOrder.id}`,
+              body: poNote,
+              link: "/order",
+              entity: "orders",
+              entity_id: targetOrder.id,
+              created_at: nowIso,
+              read_at: null,
+            }));
+
+          return {
+            ...prev,
+            documents: nextDocs,
+            orders: prev.orders.map((o) =>
+              o.id === targetOrder.id
+                ? {
+                    ...o,
+                    po_number: cleanPoNumber,
+                    po_date: cleanPoDate,
+                    po_status: "PO_DIUNGGAH" as PoStatus,
+                    po_document_id: resolvedPoDocId,
+                    updated_at: nowIso,
+                    version: o.version + 1,
+                  }
+                : o
+            ),
+            submissions: prev.submissions.map((s) =>
+              s.id === targetOrder.submission_id
+                ? {
+                    ...s,
+                    po_number: cleanPoNumber,
+                    po_date: cleanPoDate,
+                    form_data: {
+                      ...(s.form_data ?? {}),
+                      nomor_po: cleanPoNumber,
+                      tanggal_po: cleanPoDate,
+                    },
+                    updated_at: nowIso,
+                    version: s.version + 1,
+                  }
+                : s
+            ),
+            orderHistory: [
+              ...prev.orderHistory,
+              {
+                id: maxHistId + 1,
+                order_id: targetOrder.id,
+                from_status: targetOrder.status,
+                to_status: targetOrder.status,
+                note: poNote,
+                visible_in_portal: true,
+                changed_at: nowIso,
+              },
+            ],
+            notifications: [...newNotifs, ...prev.notifications],
+          };
+        },
+        {
+          flashed: [targetOrder.id],
+          toastTitle: `PO ${cleanPoNumber} berhasil dikirim`,
+          toastDesc: "Dokumen & nomor PO diteruskan ke tim BKI Komersil untuk verifikasi order.",
+        }
+      );
+
+      appendSecurityLog(
+        currentUser.id,
+        "Kirim PO Order",
+        `${targetOrder.number ?? targetOrder.id} · ${cleanPoNumber}`
+      );
+      return { ok: true };
+    },
+    [
+      accessibleIdSet,
+      appendSecurityLog,
+      currentUser,
+      isBridgeMode,
+      isSupabaseMode,
+      loadSupabaseSnapshot,
+      orders,
+      persistSnapshot,
     ]
   );
 
@@ -2592,7 +2918,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
             const newCert: Certificate = {
               id: newCertId,
-              company_id: currentUser.company_id,
+              company_id: targetOrder.company_id,
               certificate_type_id: targetOrder.certificate_type_id,
               certificate_number: newCertNumber,
               object_description: sub?.object_description ?? "Instalasi Terverifikasi BKI Komersil",
@@ -2633,12 +2959,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             nextDocs = [
               {
                 id: makeId("doc"),
-                company_id: currentUser.company_id,
+                company_id: targetOrder.company_id,
                 certificate_id: newCertId,
                 submission_id: targetOrder.submission_id,
                 order_id: targetOrder.id,
                 category: "SERTIFIKAT",
-                file_path: `${currentUser.company_id}/${newCertId}/sertifikat-${seq}.pdf`,
+                file_path: `${targetOrder.company_id}/${newCertId}/sertifikat-${seq}.pdf`,
                 file_name: `Sertifikat_${certType?.code ?? "BKI"}_${seq}.pdf`,
                 mime: "application/pdf",
                 size_bytes: 1_540_000,
@@ -2655,15 +2981,22 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const histNote =
             nextStatus === "SELESAI"
               ? "Sertifikat baru resmi diterbitkan dan sertifikat lama ditandai Diperpanjang."
-              : `Tahap order diperbarui oleh staf BKI Komersil ke ${nextStatus}.`;
+              : nextStatus === "PENJADWALAN"
+                ? "Purchase Order (PO) diverifikasi dan order memasuki tahap Penjadwalan surveyor."
+                : `Tahap order diperbarui oleh staf BKI Komersil ke ${nextStatus}.`;
 
+          const ordCompany = prev.companies.find((c) => c.id === targetOrder.company_id);
+          const recipientCompanyIds = new Set<string>([targetOrder.company_id]);
+          if (ordCompany?.parent_company_id) {
+            recipientCompanyIds.add(ordCompany.parent_company_id);
+          }
           const companyUsersList = prev.users.filter(
-            (u) => u.company_id === currentUser.company_id && u.status === "aktif"
+            (u) => recipientCompanyIds.has(u.company_id) && u.status === "aktif"
           );
           const newNotifs: PortalNotification[] = companyUsersList.map((u) => ({
             id: makeId("notif"),
             audience: "PORTAL",
-            company_id: currentUser.company_id,
+            company_id: u.company_id,
             user_id: u.id,
             type: "ORDER",
             title: `Order ${targetOrder.number}: ${nextStatus}`,
@@ -2684,6 +3017,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
                 ? {
                     ...o,
                     status: nextStatus,
+                    po_status:
+                      nextStatus !== "DITERIMA" ? ("PO_TERVERIFIKASI" as PoStatus) : o.po_status,
+                    po_number:
+                      o.po_number ??
+                      (nextStatus !== "DITERIMA"
+                        ? `PO/BKI/${todayWib.slice(0, 4)}/${o.id.slice(-4).toUpperCase()}`
+                        : null),
+                    po_date: o.po_date ?? (nextStatus !== "DITERIMA" ? todayWib : null),
                     resulting_certificate_id: resultingCertId,
                     completed_at: nextStatus === "SELESAI" ? nowIso : o.completed_at,
                     updated_at: nowIso,
@@ -2803,6 +3144,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       uploadSubmissionDocument,
       removeSubmissionDocument,
       submitSubmission,
+      submitOrderPo,
       markNotificationRead,
       markAllNotificationsRead,
       refreshData,
@@ -2870,6 +3212,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       uploadSubmissionDocument,
       removeSubmissionDocument,
       submitSubmission,
+      submitOrderPo,
       markNotificationRead,
       markAllNotificationsRead,
       refreshData,
