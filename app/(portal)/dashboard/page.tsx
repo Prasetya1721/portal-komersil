@@ -34,6 +34,13 @@ export default function DashboardPage() {
   const router = useRouter();
   const {
     company,
+    parentCompany,
+    subsidiaries,
+    accessibleCompanies,
+    isParentCompany,
+    selectedCompanyId,
+    setSelectedCompanyId,
+    getCompanyName,
     certificates,
     orders,
     notifications,
@@ -151,12 +158,36 @@ export default function DashboardPage() {
         <div>
           <p className="text-xs font-medium text-gray-500">
             Dashboard Pemantauan Sertifikat · {company?.code ?? "BKI Komersil"}
+            {parentCompany ? ` · Anak dari ${parentCompany.name}` : ""}
           </p>
           <h1 className="text-xl sm:text-2xl font-semibold text-gray-900">
             Halo, {company?.name ?? "Perusahaan Anda"}
           </h1>
+          {isParentCompany && (
+            <p className="mt-1 text-xs text-[var(--primary)] font-medium">
+              Akses Perusahaan Induk: menampilkan{" "}
+              {selectedCompanyId === "ALL"
+                ? `semua sertifikat (${company?.name} + ${subsidiaries.length} anak perusahaan)`
+                : getCompanyName(selectedCompanyId)}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isParentCompany && (
+            <select
+              aria-label="Filter cakupan perusahaan di dashboard"
+              value={selectedCompanyId}
+              onChange={(e) => setSelectedCompanyId(e.target.value)}
+              className="min-h-[36px] rounded-[var(--radius-md)] border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-800"
+            >
+              <option value="ALL">Semua Perusahaan (Induk + {subsidiaries.length} Anak)</option>
+              {accessibleCompanies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.parent_company_id ? `Anak: ${c.name}` : `Induk: ${c.name}`}
+                </option>
+              ))}
+            </select>
+          )}
           <Link href="/sertifikat">
             <Button variant="secondary" size="sm">
               Lihat Semua Sertifikat
@@ -253,6 +284,11 @@ export default function DashboardPage() {
                         >
                           {cert.certificate_number}
                         </Link>
+                        {isParentCompany && (
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            {getCompanyName(cert.company_id)}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs sm:text-sm text-gray-700 truncate">
                         {cert.object_description ?? "Objek sertifikasi"} —{" "}

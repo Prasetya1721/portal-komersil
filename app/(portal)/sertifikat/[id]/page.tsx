@@ -56,6 +56,8 @@ function SertifikatDetailContent() {
   const router = useRouter();
   const {
     company,
+    isParentCompany,
+    getCompanyName,
     certificates,
     documents,
     reminders,
@@ -282,6 +284,11 @@ function SertifikatDetailContent() {
                 {certType?.name ?? "Sertifikasi Komersil"}
               </span>
               <CertStatusBadge status={cert.status} />
+              {isParentCompany && (
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                  {getCompanyName(cert.company_id)}
+                </span>
+              )}
             </div>
             <h1 className="tabular-nums text-xl sm:text-2xl font-bold text-gray-900">
               {cert.certificate_number}

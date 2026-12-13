@@ -49,6 +49,10 @@ function SubmissionContent() {
   const {
     currentUser,
     company,
+    isParentCompany,
+    accessibleCompanies,
+    selectedCompanyId,
+    getCompanyName,
     certificateTypes,
     certificates,
     submissions,
@@ -74,6 +78,7 @@ function SubmissionContent() {
 
   // State Wizard 4 Langkah (PRD 6.7 & desain.md 7.8)
   const [draftId, setDraftId] = useState<string | undefined>(undefined);
+  const [targetCompanyId, setTargetCompanyId] = useState<string>("");
   const [selectedTypeId, setSelectedTypeId] = useState<string>("");
   const [subType, setSubType] = useState<SubmissionType>("BARU");
   const [renewalCertId, setRenewalCertId] = useState<string>("");
@@ -102,6 +107,7 @@ function SubmissionContent() {
 
   function loadSubmissionIntoWizard(sub: Submission, lockRenewal = false) {
     setDraftId(sub.id);
+    setTargetCompanyId(sub.company_id);
     setSelectedTypeId(sub.certificate_type_id);
     setSubType(sub.type);
     setRenewalCertId(sub.renewal_of_certificate_id ?? "");
@@ -121,6 +127,9 @@ function SubmissionContent() {
 
   function startNewWizard() {
     setDraftId(undefined);
+    setTargetCompanyId(
+      selectedCompanyId !== "ALL" ? selectedCompanyId : (company?.id ?? "")
+    );
     setSelectedTypeId(certificateTypes[0]?.id ?? "");
     setSubType("BARU");
     setRenewalCertId("");
@@ -159,6 +168,7 @@ function SubmissionContent() {
             loadSubmissionIntoWizard(existingDraft, true);
           } else {
             setDraftId(undefined);
+            setTargetCompanyId(originCert.company_id);
             setSelectedTypeId(originCert.certificate_type_id);
             setSubType("PERPANJANGAN");
             setRenewalCertId(originCert.id);
@@ -224,6 +234,7 @@ function SubmissionContent() {
 
     const res = await saveSubmissionDraft({
       id: draftId,
+      company_id: targetCompanyId || undefined,
       certificate_type_id: selectedTypeId,
       type: subType,
       renewal_of_certificate_id: subType === "PERPANJANGAN" ? renewalCertId || null : null,
@@ -474,6 +485,20 @@ function SubmissionContent() {
               </div>
             </CardHeader>
             <CardBody className="space-y-6">
+              {isParentCompany && !lockedFromCert && (
+                <Select
+                  label="Perusahaan Tujuan Pengajuan (Induk / Anak Perusahaan)"
+                  value={targetCompanyId || company?.id || ""}
+                  onChange={(e) => setTargetCompanyId(e.target.value)}
+                >
+                  {accessibleCompanies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.parent_company_id ? `Anak Perusahaan · ${c.name}` : `Induk · ${c.name}`}
+                    </option>
+                  ))}
+                </Select>
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {certificateTypes.map((ct) => {
                   const selected = selectedTypeId === ct.id;
@@ -1030,6 +1055,11 @@ function SubmissionContent() {
                         <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700">
                           {sub.type === "PERPANJANGAN" ? "Perpanjangan" : "Pengajuan Baru"}
                         </span>
+                        {isParentCompany && (
+                          <span className="rounded bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">
+                            {getCompanyName(sub.company_id)}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-sm font-semibold text-[var(--primary)]">
                         {ct?.name ?? "Sertifikasi Komersil"}

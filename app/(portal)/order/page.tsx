@@ -31,6 +31,8 @@ const ORDER_STAGES: Array<{ key: OrderStatus; label: string }> = [
 export default function MyOrderPage() {
   const {
     company,
+    isParentCompany,
+    getCompanyName,
     orders,
     orderHistory,
     submissions,
@@ -111,6 +113,11 @@ export default function MyOrderPage() {
                         {ord.number}
                       </span>
                       <OrderStatusBadge status={ord.status} />
+                      {isParentCompany && (
+                        <span className="rounded bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">
+                          {getCompanyName(ord.company_id)}
+                        </span>
+                      )}
                       {sub?.number && (
                         <span className="tabular-nums text-xs text-gray-500">
                           dari {sub.number}

@@ -56,6 +56,7 @@ export interface AccountOfficerSummary {
 
 export interface Company {
   id: string;
+  parent_company_id?: string | null;
   code: string | null;
   name: string;
   npwp: string | null;

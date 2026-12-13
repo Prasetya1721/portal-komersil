@@ -35,6 +35,11 @@ function SertifikatListContent() {
   const searchParams = useSearchParams();
   const {
     company,
+    isParentCompany,
+    accessibleCompanies,
+    selectedCompanyId,
+    setSelectedCompanyId,
+    getCompanyName,
     certificates,
     certificateTypes,
     todayWib,
@@ -64,10 +69,12 @@ function SertifikatListContent() {
         if (dateTo && c.valid_until > dateTo) return false;
         if (q) {
           const ctName = getCertificateType(c.certificate_type_id)?.name.toLowerCase() ?? "";
+          const compName = getCompanyName(c.company_id).toLowerCase();
           const match =
             c.certificate_number.toLowerCase().includes(q) ||
             (c.object_description?.toLowerCase().includes(q) ?? false) ||
             (c.location?.toLowerCase().includes(q) ?? false) ||
+            compName.includes(q) ||
             ctName.includes(q);
           if (!match) return false;
         }
@@ -79,7 +86,7 @@ function SertifikatListContent() {
         // Default PRD 6.4: jatuh tempo terdekat
         return a.valid_until.localeCompare(b.valid_until);
       });
-  }, [certificates, typeFilter, statusFilter, dateFrom, dateTo, query, sortBy, getCertificateType]);
+  }, [certificates, typeFilter, statusFilter, dateFrom, dateTo, query, sortBy, getCertificateType, getCompanyName]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -100,6 +107,7 @@ function SertifikatListContent() {
 
   function handleExportExcelCsv() {
     const headers = [
+      "Perusahaan",
       "Jenis Sertifikasi",
       "Nomor Sertifikat",
       "Objek / Instalasi",
@@ -113,6 +121,7 @@ function SertifikatListContent() {
       const ct = getCertificateType(c.certificate_type_id);
       const days = diffDaysFromWib(c.valid_until, todayWib);
       return [
+        getCompanyName(c.company_id),
         ct?.name ?? "-",
         c.certificate_number,
         c.object_description ?? "-",
@@ -184,11 +193,31 @@ function SertifikatListContent() {
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold text-gray-900">My Sertifikat</h1>
           <p className="mt-0.5 text-xs sm:text-sm text-gray-500">
-            Seluruh sertifikat komersil milik {company?.name} (diurutkan jatuh tempo terdekat).
+            {isParentCompany
+              ? `Seluruh sertifikat milik ${company?.name} dan anak perusahaannya (diurutkan jatuh tempo terdekat).`
+              : `Seluruh sertifikat komersil milik ${company?.name} (diurutkan jatuh tempo terdekat).`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isParentCompany && (
+            <select
+              aria-label="Filter perusahaan sertifikat"
+              value={selectedCompanyId}
+              onChange={(e) => {
+                setSelectedCompanyId(e.target.value);
+                setPage(1);
+              }}
+              className="min-h-[36px] rounded-[var(--radius-md)] border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-800"
+            >
+              <option value="ALL">Semua Perusahaan ({accessibleCompanies.length})</option>
+              {accessibleCompanies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.parent_company_id ? `Anak: ${c.name}` : `Induk: ${c.name}`}
+                </option>
+              ))}
+            </select>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -357,7 +386,12 @@ function SertifikatListContent() {
                       )}
                     >
                       <td className="px-4 py-3.5 font-medium text-gray-900">
-                        {ct?.name ?? "Sertifikasi"}
+                        <p>{ct?.name ?? "Sertifikasi"}</p>
+                        {isParentCompany && (
+                          <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+                            {getCompanyName(cert.company_id)}
+                          </span>
+                        )}
                       </td>
                       <td className="tabular-nums px-4 py-3.5">
                         <Link
@@ -427,6 +461,11 @@ function SertifikatListContent() {
                       <p className="text-xs font-semibold text-[var(--primary)]">
                         {ct?.name ?? "Sertifikasi"}
                       </p>
+                      {isParentCompany && (
+                        <p className="text-[11px] font-medium text-slate-600">
+                          {getCompanyName(cert.company_id)}
+                        </p>
+                      )}
                       <Link
                         href={`/sertifikat/${cert.id}`}
                         className="tabular-nums text-sm font-bold text-gray-900 hover:underline"

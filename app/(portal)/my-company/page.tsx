@@ -7,6 +7,7 @@ import {
   Building2,
   CheckCircle2,
   Copy,
+  GitBranch,
   Mail,
   Phone,
   Plus,
@@ -29,14 +30,20 @@ import { usePortal } from "@/lib/portal-context";
 import { cn, formatDateTimeWib } from "@/lib/utils";
 import type { PortalRole, ReminderChannel } from "@/types/database";
 
-type CompanyTab = "profil" | "reminder" | "pengguna";
+type CompanyTab = "profil" | "anak" | "reminder" | "pengguna";
 
 export default function MyCompanyPage() {
   const {
     currentUser,
     company,
+    parentCompany,
+    subsidiaries,
+    canManageSubsidiaries,
+    setSelectedCompanyId,
+    getCompanyCertSummary,
     companyUsers,
     changeRequests,
+    createSubsidiaryCompany,
     updatePicContactWithOtp,
     proposeCompanyLegalChange,
     updateReminderPreferences,
@@ -93,12 +100,28 @@ export default function MyCompanyPage() {
   const [inviteError, setInviteError] = useState("");
   const [generatedInviteToken, setGeneratedInviteToken] = useState<string | null>(null);
 
+  // Modal Tambah Anak Perusahaan
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const [subForm, setSubForm] = useState({
+    name: "",
+    code: "",
+    npwp: "",
+    city: "",
+    industry: "",
+    address: "",
+    pic_name: "",
+    pic_email: "",
+    pic_whatsapp: "",
+  });
+  const [subError, setSubError] = useState("");
+  const [subSaving, setSubSaving] = useState(false);
+
   useEffect(() => {
-    const anyModal = picModalOpen || legalModalOpen || inviteOpen;
+    const anyModal = picModalOpen || legalModalOpen || inviteOpen || subModalOpen;
     if (!anyModal) return;
     setFormEditing(true);
     return () => setFormEditing(false);
-  }, [picModalOpen, legalModalOpen, inviteOpen, setFormEditing]);
+  }, [picModalOpen, legalModalOpen, inviteOpen, subModalOpen, setFormEditing]);
 
   if (!company || !currentUser) return null;
 
@@ -260,8 +283,33 @@ export default function MyCompanyPage() {
     });
   }
 
+  async function handleCreateSubsidiary(e: React.FormEvent) {
+    e.preventDefault();
+    setSubError("");
+    setSubSaving(true);
+    const res = await createSubsidiaryCompany(subForm);
+    setSubSaving(false);
+    if (!res.ok) {
+      setSubError(res.error ?? "Gagal menambahkan anak perusahaan.");
+      return;
+    }
+    setSubModalOpen(false);
+    setSubForm({
+      name: "",
+      code: "",
+      npwp: "",
+      city: "",
+      industry: "",
+      address: "",
+      pic_name: "",
+      pic_email: "",
+      pic_whatsapp: "",
+    });
+  }
+
   const tabs: Array<{ id: CompanyTab; label: string; Icon: React.ComponentType<{ size?: number }> }> = [
     { id: "profil", label: "Profil Perusahaan", Icon: Building2 },
+    { id: "anak", label: `Sub / Anak Perusahaan (${subsidiaries.length})`, Icon: GitBranch },
     { id: "reminder", label: "Preferensi Reminder", Icon: BellRing },
     { id: "pengguna", label: `Pengguna (${companyUsers.length})`, Icon: Users },
   ];
@@ -484,7 +532,113 @@ export default function MyCompanyPage() {
         </div>
       )}
 
-      {/* TAB 2: PREFERENSI REMINDER */}
+      {/* TAB 2: SUB / ANAK PERUSAHAAN */}
+      {activeTab === "anak" && (
+        <div className="space-y-4">
+          {parentCompany && (
+            <div className="rounded-[var(--radius-md)] border border-sky-200 bg-[var(--brand-blue-50)] p-4 text-xs sm:text-sm text-[var(--brand-navy-900)]">
+              <p className="font-semibold">
+                Status Entitas: Anak Perusahaan dari {parentCompany.name}
+              </p>
+              <p className="mt-1 text-gray-700">
+                Akun ini hanya menampilkan sertifikat dan dokumen milik{" "}
+                <strong>{company.name}</strong>, sedangkan perusahaan induk dapat memantau
+                seluruh sertifikat anak perusahaannya.
+              </p>
+            </div>
+          )}
+
+          <Card>
+            <CardHeader>
+              <div>
+                <h2 className="text-base font-semibold text-gray-900">
+                  Daftar Sub / Anak Perusahaan
+                </h2>
+                <p className="text-xs text-gray-500">
+                  Setiap anak perusahaan memiliki sertifikat dan akun PIC sendiri, dan seluruhnya
+                  terpantau oleh perusahaan induk ({company.name}).
+                </p>
+              </div>
+              {canManageSubsidiaries && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Plus size={15} />}
+                  onClick={() => {
+                    setSubError("");
+                    setSubModalOpen(true);
+                  }}
+                >
+                  Tambah Anak Perusahaan
+                </Button>
+              )}
+            </CardHeader>
+            <CardBody>
+              {subsidiaries.length === 0 ? (
+                <p className="text-xs sm:text-sm text-gray-500">
+                  {parentCompany
+                    ? "Anak perusahaan tidak memiliki sub-perusahaan lanjutan."
+                    : "Belum ada sub / anak perusahaan terdaftar di bawah perusahaan ini."}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {subsidiaries.map((sub) => {
+                    const stats = getCompanyCertSummary(sub.id);
+                    return (
+                      <div
+                        key={sub.id}
+                        className="rounded-[var(--radius-md)] border border-gray-200 bg-white p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-semibold text-gray-900">{sub.name}</p>
+                            <p className="text-xs text-gray-500">
+                              {sub.code ?? "—"} · {sub.city ?? "Kalimantan Barat"}
+                            </p>
+                          </div>
+                          <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary)]">
+                            {stats.total} Sertifikat
+                          </span>
+                        </div>
+
+                        <div className="text-xs text-gray-600 space-y-1">
+                          <p>{sub.industry ?? "Sertifikasi Komersil"}</p>
+                          <p>
+                            PIC: <strong>{sub.pic_name ?? "—"}</strong> ({sub.pic_email ?? "—"})
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5 text-xs">
+                          <div className="flex gap-2">
+                            <span className="text-emerald-700 font-medium">
+                              {stats.aktif} Aktif
+                            </span>
+                            <span className="text-amber-700 font-medium">
+                              {stats.expiring} Jatuh Tempo
+                            </span>
+                            <span className="text-red-700 font-medium">
+                              {stats.expired} Kedaluwarsa
+                            </span>
+                          </div>
+                          <Link
+                            href="/sertifikat"
+                            onClick={() => setSelectedCompanyId(sub.id)}
+                            className="font-semibold text-[var(--primary)] hover:underline"
+                          >
+                            Lihat Sertifikat →
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: PREFERENSI REMINDER */}
       {activeTab === "reminder" && (
         <Card className="max-w-2xl">
           <CardHeader>
@@ -780,6 +934,88 @@ export default function MyCompanyPage() {
           </CardBody>
         </Card>
       )}
+
+      {/* DIALOG 4: TAMBAH ANAK PERUSAHAAN */}
+      <Dialog
+        open={subModalOpen}
+        onClose={() => setSubModalOpen(false)}
+        title="Tambah Sub / Anak Perusahaan"
+        description="Anak perusahaan akan memiliki sertifikat sendiri dan otomatis terpantau oleh perusahaan induk."
+      >
+        <form onSubmit={handleCreateSubsidiary} className="space-y-3.5" noValidate>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              label="Nama Anak Perusahaan"
+              required
+              placeholder="Mis. PT Sawit Borneo Plasma"
+              value={subForm.name}
+              onChange={(e) => setSubForm({ ...subForm, name: e.target.value })}
+            />
+            <Input
+              label="Kode Customer (Opsional)"
+              placeholder="CUST-PTK-0142-C"
+              value={subForm.code}
+              onChange={(e) => setSubForm({ ...subForm, code: e.target.value })}
+            />
+            <Input
+              label="Kota / Kabupaten"
+              placeholder="Kubu Raya / Pontianak"
+              value={subForm.city}
+              onChange={(e) => setSubForm({ ...subForm, city: e.target.value })}
+            />
+            <Input
+              label="NPWP (Opsional)"
+              value={subForm.npwp}
+              onChange={(e) => setSubForm({ ...subForm, npwp: e.target.value })}
+            />
+          </div>
+          <Input
+            label="Bidang Usaha"
+            placeholder="Mis. Pengolahan & Penyimpanan CPO"
+            value={subForm.industry}
+            onChange={(e) => setSubForm({ ...subForm, industry: e.target.value })}
+          />
+          <Textarea
+            label="Alamat Lengkap"
+            rows={2}
+            value={subForm.address}
+            onChange={(e) => setSubForm({ ...subForm, address: e.target.value })}
+          />
+          <div className="grid grid-cols-1 gap-3 border-t border-gray-200 pt-3 sm:grid-cols-3">
+            <Input
+              label="Nama PIC Anak"
+              required
+              value={subForm.pic_name}
+              onChange={(e) => setSubForm({ ...subForm, pic_name: e.target.value })}
+            />
+            <Input
+              label="Email PIC (Akun Admin)"
+              type="email"
+              required
+              value={subForm.pic_email}
+              onChange={(e) => setSubForm({ ...subForm, pic_email: e.target.value })}
+            />
+            <Input
+              label="WhatsApp PIC"
+              value={subForm.pic_whatsapp}
+              onChange={(e) => setSubForm({ ...subForm, pic_whatsapp: e.target.value })}
+            />
+          </div>
+          {subError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {subError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setSubModalOpen(false)}>
+              Batal
+            </Button>
+            <Button type="submit" variant="primary" loading={subSaving}>
+              Simpan Anak Perusahaan
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* DIALOG 1: UBAH KONTAK PIC + OTP */}
       <Dialog

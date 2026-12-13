@@ -50,7 +50,7 @@ import {
 import { buildSamplePdfBlob } from "@/lib/pdf-preview";
 import { ToastViewport, type ToastItem } from "@/components/ui/Toast";
 
-const STORAGE_DB_KEY = "certtrack_portal_db_v1";
+const STORAGE_DB_KEY = "certtrack_portal_db_v2";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
@@ -66,6 +66,7 @@ interface LockoutRecord {
 
 export interface SubmissionDraftInput {
   id?: string;
+  company_id?: string;
   certificate_type_id: string;
   type: SubmissionType;
   renewal_of_certificate_id: string | null;
@@ -101,6 +102,21 @@ export interface ClientRuntimeConfig {
   updatedAt: string | null;
 }
 
+export interface CreateSubsidiaryInput {
+  name: string;
+  code?: string;
+  npwp?: string;
+  address?: string;
+  city?: string;
+  province?: string;
+  industry?: string;
+  pic_name: string;
+  pic_title?: string;
+  pic_email: string;
+  pic_whatsapp?: string;
+  admin_password?: string;
+}
+
 interface PortalContextValue {
   ready: boolean;
   isSupabaseMode: boolean;
@@ -114,6 +130,20 @@ interface PortalContextValue {
   nowMs: number;
   currentUser: PortalUser | null;
   company: Company | null;
+  parentCompany: Company | null;
+  subsidiaries: Company[];
+  accessibleCompanies: Company[];
+  isParentCompany: boolean;
+  canManageSubsidiaries: boolean;
+  selectedCompanyId: string;
+  setSelectedCompanyId: (companyId: string) => void;
+  getCompanyName: (companyId: string) => string;
+  getCompanyCertSummary: (companyId: string) => {
+    total: number;
+    aktif: number;
+    expiring: number;
+    expired: number;
+  };
   companyUsers: PortalUser[];
   certificateTypes: CertificateType[];
   certificates: Certificate[];
@@ -159,6 +189,9 @@ interface PortalContextValue {
   ) => Promise<{ ok: boolean; data?: SignedUrlResult; error?: string }>;
 
   // My Company
+  createSubsidiaryCompany: (
+    input: CreateSubsidiaryInput
+  ) => Promise<{ ok: boolean; company?: Company; error?: string }>;
   updatePicContactWithOtp: (
     payload: {
       pic_name: string;
@@ -236,6 +269,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const [db, setDb] = useState<LocalDatabaseSnapshot | null>(null);
   const [activeUserId, setActiveUserId] = useState<string | null>(null);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>("ALL");
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>("live");
   const [flashedIds, setFlashedIds] = useState<Record<string, boolean>>({});
   const [pendingExternalUpdate, setPendingExternalUpdate] = useState(false);
@@ -389,42 +423,48 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
     const companyId = String(myProfile.company_id);
 
-    const [
-      compRes,
-      usersRes,
-      typesRes,
-      certsRes,
-      docsRes,
-      remRes,
-      subsRes,
-      ordersRes,
-      notifRes,
-      ccrRes,
-    ] = await Promise.all([
-      supabase.from("companies").select("*").eq("id", companyId).maybeSingle(),
-      supabase.from("portal_users").select("*").eq("company_id", companyId),
-      supabase.from("certificate_types").select("*").eq("is_active", true),
-      supabase.from("certificates").select("*").eq("company_id", companyId).is("deleted_at", null),
+    // Muat perusahaan sendiri + anak perusahaan (jika induk) atau induk (jika anak)
+    const [ownAndChildCompsRes, typesRes, notifRes] = await Promise.all([
       supabase
-        .from("certificate_documents")
+        .from("companies")
         .select("*")
-        .eq("company_id", companyId)
-        .eq("visible_in_portal", true)
+        .or(`id.eq.${companyId},parent_company_id.eq.${companyId}`)
         .is("deleted_at", null),
-      supabase
-        .from("reminders")
-        .select("*")
-        .eq("company_id", companyId)
-        .eq("status", "TERKIRIM"),
-      supabase.from("submissions").select("*").eq("company_id", companyId),
-      supabase.from("orders").select("*").eq("company_id", companyId),
+      supabase.from("certificate_types").select("*").eq("is_active", true),
       supabase
         .from("notifications")
         .select("*")
         .eq("user_id", String(myProfile.id))
         .order("created_at", { ascending: false })
         .limit(100),
-      supabase.from("company_change_requests").select("*").eq("company_id", companyId),
+    ]);
+
+    const rawCompanies = (ownAndChildCompsRes.data ?? []) as Array<Record<string, unknown>>;
+    const accessibleIds = Array.from(
+      new Set([companyId, ...rawCompanies.map((c) => String(c.id))])
+    );
+
+    const [usersRes, certsRes, docsRes, remRes, subsRes, ordersRes, ccrRes] = await Promise.all([
+      supabase.from("portal_users").select("*").in("company_id", accessibleIds),
+      supabase
+        .from("certificates")
+        .select("*")
+        .in("company_id", accessibleIds)
+        .is("deleted_at", null),
+      supabase
+        .from("certificate_documents")
+        .select("*")
+        .in("company_id", accessibleIds)
+        .eq("visible_in_portal", true)
+        .is("deleted_at", null),
+      supabase
+        .from("reminders")
+        .select("*")
+        .in("company_id", accessibleIds)
+        .eq("status", "TERKIRIM"),
+      supabase.from("submissions").select("*").in("company_id", accessibleIds),
+      supabase.from("orders").select("*").in("company_id", accessibleIds),
+      supabase.from("company_change_requests").select("*").in("company_id", accessibleIds),
     ]);
 
     const orderRows = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
@@ -438,39 +478,35 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             .eq("visible_in_portal", true)
         : { data: [] };
 
-    const rawCompany = compRes.data as Record<string, unknown> | null;
-    const mappedCompany: Company[] = rawCompany
-      ? [
-          {
-            id: String(rawCompany.id),
-            code: (rawCompany.code as string | null) ?? null,
-            name: String(rawCompany.name ?? ""),
-            npwp: (rawCompany.npwp as string | null) ?? null,
-            address: (rawCompany.address as string | null) ?? null,
-            city: (rawCompany.city as string | null) ?? null,
-            province: (rawCompany.province as string | null) ?? null,
-            industry: (rawCompany.industry as string | null) ?? null,
-            pic_name: (rawCompany.pic_name as string | null) ?? null,
-            pic_title: (rawCompany.pic_title as string | null) ?? null,
-            pic_email: (rawCompany.pic_email as string | null) ?? null,
-            pic_whatsapp: (rawCompany.pic_whatsapp as string | null) ?? null,
-            backup_pic_name: (rawCompany.backup_pic_name as string | null) ?? null,
-            backup_pic_email: (rawCompany.backup_pic_email as string | null) ?? null,
-            backup_pic_whatsapp: (rawCompany.backup_pic_whatsapp as string | null) ?? null,
-            extra_reminder_emails: Array.isArray(rawCompany.extra_reminder_emails)
-              ? (rawCompany.extra_reminder_emails as string[])
-              : [],
-            reminder_channels: Array.isArray(rawCompany.reminder_channels)
-              ? (rawCompany.reminder_channels as ReminderChannel[])
-              : ["EMAIL", "INAPP"],
-            account_officer_id: (rawCompany.account_officer_id as string | null) ?? null,
-            account_officer: null,
-            status: (rawCompany.status as "aktif" | "nonaktif") ?? "aktif",
-            updated_at: String(rawCompany.updated_at ?? new Date().toISOString()),
-            version: Number(rawCompany.version ?? 1),
-          },
-        ]
-      : [];
+    const mappedCompany: Company[] = rawCompanies.map((rawCompany) => ({
+      id: String(rawCompany.id),
+      parent_company_id: (rawCompany.parent_company_id as string | null) ?? null,
+      code: (rawCompany.code as string | null) ?? null,
+      name: String(rawCompany.name ?? ""),
+      npwp: (rawCompany.npwp as string | null) ?? null,
+      address: (rawCompany.address as string | null) ?? null,
+      city: (rawCompany.city as string | null) ?? null,
+      province: (rawCompany.province as string | null) ?? null,
+      industry: (rawCompany.industry as string | null) ?? null,
+      pic_name: (rawCompany.pic_name as string | null) ?? null,
+      pic_title: (rawCompany.pic_title as string | null) ?? null,
+      pic_email: (rawCompany.pic_email as string | null) ?? null,
+      pic_whatsapp: (rawCompany.pic_whatsapp as string | null) ?? null,
+      backup_pic_name: (rawCompany.backup_pic_name as string | null) ?? null,
+      backup_pic_email: (rawCompany.backup_pic_email as string | null) ?? null,
+      backup_pic_whatsapp: (rawCompany.backup_pic_whatsapp as string | null) ?? null,
+      extra_reminder_emails: Array.isArray(rawCompany.extra_reminder_emails)
+        ? (rawCompany.extra_reminder_emails as string[])
+        : [],
+      reminder_channels: Array.isArray(rawCompany.reminder_channels)
+        ? (rawCompany.reminder_channels as ReminderChannel[])
+        : ["EMAIL", "INAPP"],
+      account_officer_id: (rawCompany.account_officer_id as string | null) ?? null,
+      account_officer: null,
+      status: (rawCompany.status as "aktif" | "nonaktif") ?? "aktif",
+      updated_at: String(rawCompany.updated_at ?? new Date().toISOString()),
+      version: Number(rawCompany.version ?? 1),
+    }));
 
     const mappedOrders: Order[] = orderRows.map((o) => ({
       id: String(o.id),
@@ -950,6 +986,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
       setActiveUserId(null);
+      setSelectedCompanyId("ALL");
       router.push(expired ? "/login?expired=1" : "/login");
     },
     [isSupabaseMode, router]
@@ -983,13 +1020,68 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     };
   }, [ready, currentUser, logout, runtimeConfig?.idleTimeoutMinutes]);
 
-  // ===== Isolasi ketat berdasarkan company_id milik pengguna aktif (RLS kontrak PRD 8) =====
+  // ===== Isolasi tenant + hierarki Perusahaan Induk & Anak Perusahaan =====
+  // Anak perusahaan (parent_company_id != null) hanya melihat datanya sendiri.
+  // Perusahaan induk dapat melihat datanya sendiri + seluruh sub/anak perusahaannya.
   const myCompanyId = currentUser?.company_id ?? null;
 
   const company = useMemo(() => {
     if (!db || !myCompanyId) return null;
     return db.companies.find((c) => c.id === myCompanyId) ?? null;
   }, [db, myCompanyId]);
+
+  const parentCompany = useMemo(() => {
+    if (!db || !company?.parent_company_id) return null;
+    return db.companies.find((c) => c.id === company.parent_company_id) ?? null;
+  }, [db, company]);
+
+  const subsidiaries = useMemo(() => {
+    if (!db || !myCompanyId) return [];
+    return db.companies.filter((c) => c.parent_company_id === myCompanyId);
+  }, [db, myCompanyId]);
+
+  const isParentCompany = subsidiaries.length > 0;
+  const canManageSubsidiaries = Boolean(
+    company && !company.parent_company_id && currentUser?.role === "company_admin"
+  );
+
+  const accessibleCompanies = useMemo(() => {
+    if (!company) return [];
+    return [company, ...subsidiaries];
+  }, [company, subsidiaries]);
+
+  const accessibleIdSet = useMemo(
+    () => new Set(accessibleCompanies.map((c) => c.id)),
+    [accessibleCompanies]
+  );
+
+  const effectiveViewIds = useMemo(() => {
+    if (selectedCompanyId !== "ALL" && accessibleIdSet.has(selectedCompanyId)) {
+      return new Set([selectedCompanyId]);
+    }
+    return accessibleIdSet;
+  }, [accessibleIdSet, selectedCompanyId]);
+
+  const getCompanyName = useCallback(
+    (companyId: string) => db?.companies.find((c) => c.id === companyId)?.name ?? "—",
+    [db?.companies]
+  );
+
+  const getCompanyCertSummary = useCallback(
+    (companyId: string) => {
+      const list = (db?.certificates ?? []).filter((c) => c.company_id === companyId);
+      let aktif = 0;
+      let expiring = 0;
+      let expired = 0;
+      for (const c of list) {
+        if (c.status === "AKTIF") aktif++;
+        else if (c.status === "AKAN_JATUH_TEMPO") expiring++;
+        else if (c.status === "KEDALUWARSA") expired++;
+      }
+      return { total: list.length, aktif, expiring, expired };
+    },
+    [db?.certificates]
+  );
 
   const companyUsers = useMemo(() => {
     if (!db || !myCompanyId) return [];
@@ -1002,46 +1094,46 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   }, [db]);
 
   const certificates = useMemo(() => {
-    if (!db || !myCompanyId) return [];
-    return db.certificates.filter((c) => c.company_id === myCompanyId);
-  }, [db, myCompanyId]);
+    if (!db || effectiveViewIds.size === 0) return [];
+    return db.certificates.filter((c) => effectiveViewIds.has(c.company_id));
+  }, [db, effectiveViewIds]);
 
-  // Hanya dokumen dengan visible_in_portal = true dan company_id milik sendiri (PRD 6.5 & 8.2)
+  // Hanya dokumen dengan visible_in_portal = true dan berada dalam cakupan perusahaan yang diizinkan
   const documents = useMemo(() => {
-    if (!db || !myCompanyId) return [];
+    if (!db || effectiveViewIds.size === 0) return [];
     return db.documents
-      .filter((d) => d.company_id === myCompanyId && d.visible_in_portal)
+      .filter((d) => effectiveViewIds.has(d.company_id) && d.visible_in_portal)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  }, [db, myCompanyId]);
+  }, [db, effectiveViewIds]);
 
   const reminders = useMemo(() => {
-    if (!db || !myCompanyId) return [];
+    if (!db || effectiveViewIds.size === 0) return [];
     return db.reminders
-      .filter((r) => r.company_id === myCompanyId && r.status === "TERKIRIM")
+      .filter((r) => effectiveViewIds.has(r.company_id) && r.status === "TERKIRIM")
       .sort((a, b) => (b.sent_at ?? b.scheduled_at).localeCompare(a.sent_at ?? a.scheduled_at));
-  }, [db, myCompanyId]);
+  }, [db, effectiveViewIds]);
 
   const submissions = useMemo(() => {
-    if (!db || !myCompanyId) return [];
+    if (!db || effectiveViewIds.size === 0) return [];
     return db.submissions
-      .filter((s) => s.company_id === myCompanyId)
+      .filter((s) => effectiveViewIds.has(s.company_id))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  }, [db, myCompanyId]);
+  }, [db, effectiveViewIds]);
 
   const orders = useMemo(() => {
-    if (!db || !myCompanyId) return [];
+    if (!db || effectiveViewIds.size === 0) return [];
     return db.orders
-      .filter((o) => o.company_id === myCompanyId)
+      .filter((o) => effectiveViewIds.has(o.company_id))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  }, [db, myCompanyId]);
+  }, [db, effectiveViewIds]);
 
   const orderHistory = useMemo(() => {
-    if (!db || !myCompanyId) return [];
+    if (!db || effectiveViewIds.size === 0) return [];
     const allowedOrderIds = new Set(orders.map((o) => o.id));
     return db.orderHistory
       .filter((h) => h.visible_in_portal && allowedOrderIds.has(h.order_id))
       .sort((a, b) => a.changed_at.localeCompare(b.changed_at));
-  }, [db, myCompanyId, orders]);
+  }, [db, effectiveViewIds, orders]);
 
   const notifications = useMemo(() => {
     if (!db || !currentUser) return [];
@@ -1149,6 +1241,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             error: "Akun belum terdaftar sebagai pengguna portal aktif (portal_users).",
           };
         }
+        setSelectedCompanyId("ALL");
         return { ok: true };
       }
 
@@ -1189,6 +1282,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       const loginIso = new Date().toISOString();
       setActiveUserId(matchedUser.id);
+      setSelectedCompanyId("ALL");
       persistSnapshot((prev) => ({
         ...prev,
         users: prev.users.map((u) =>
@@ -1422,7 +1516,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const canRequestRenewal = useCallback(
     (cert: Certificate): boolean => {
       if (!currentUser || currentUser.role === "company_viewer") return false;
-      if (cert.company_id !== currentUser.company_id) return false;
+      if (!accessibleIdSet.has(cert.company_id)) return false;
       if (cert.status !== "AKAN_JATUH_TEMPO" && cert.status !== "KEDALUWARSA") return false;
       if (cert.renewal_in_progress) return false;
       const hasOpenRenewalSub = submissions.some(
@@ -1432,7 +1526,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       );
       return !hasOpenRenewalSub;
     },
-    [currentUser, submissions]
+    [accessibleIdSet, currentUser, submissions]
   );
 
   const createSignedDocumentUrl = useCallback(
@@ -1440,11 +1534,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (!currentUser || !db) {
         return { ok: false, error: "Sesi pengguna tidak valid." };
       }
-      // Validasi berlapis: company_id === milik sendiri DAN visible_in_portal === true (Kriteria 12.4)
+      // Validasi berlapis: berada di cakupan perusahaan (sendiri/anak perusahaan) DAN visible_in_portal === true
       const doc = db.documents.find(
         (d) =>
           d.id === docId &&
-          d.company_id === currentUser.company_id &&
+          accessibleIdSet.has(d.company_id) &&
           d.visible_in_portal === true
       );
       if (!doc) {
@@ -1517,10 +1611,105 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         },
       };
     },
-    [appendSecurityLog, company?.name, currentUser, db, getCertificateType, isSupabaseMode, persistSnapshot]
+    [accessibleIdSet, appendSecurityLog, company?.name, currentUser, db, getCertificateType, isSupabaseMode, persistSnapshot]
   );
 
-  // ===== My Company (PRD 6.3) =====
+  // ===== My Company (PRD 6.3 + Anak Perusahaan) =====
+  const createSubsidiaryCompany = useCallback(
+    async (input: CreateSubsidiaryInput) => {
+      if (!currentUser || !company || company.parent_company_id) {
+        return {
+          ok: false,
+          error: "Hanya Admin Perusahaan Induk yang dapat menambahkan anak perusahaan.",
+        };
+      }
+      if (currentUser.role !== "company_admin") {
+        return { ok: false, error: "Hanya Admin Perusahaan yang dapat menambah anak perusahaan." };
+      }
+      const name = input.name.trim();
+      const picName = input.pic_name.trim();
+      const picEmail = input.pic_email.trim().toLowerCase();
+      if (!name || !picName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(picEmail)) {
+        return {
+          ok: false,
+          error: "Nama anak perusahaan, nama PIC, dan email PIC yang valid wajib diisi.",
+        };
+      }
+      if (db?.users.some((u) => u.email.toLowerCase() === picEmail)) {
+        return { ok: false, error: "Email PIC tersebut sudah terdaftar di portal." };
+      }
+
+      const nowIso = new Date().toISOString();
+      const subCompanyId = makeId("comp-sub");
+      const subCode =
+        input.code?.trim() ||
+        `${company.code ?? "CUST"}-SUB-${String(subsidiaries.length + 1).padStart(2, "0")}`;
+
+      const newCompany: Company = {
+        id: subCompanyId,
+        parent_company_id: company.id,
+        code: subCode,
+        name,
+        npwp: input.npwp?.trim() || null,
+        address: input.address?.trim() || null,
+        city: input.city?.trim() || null,
+        province: input.province?.trim() || company.province || null,
+        industry: input.industry?.trim() || company.industry || null,
+        pic_name: picName,
+        pic_title: input.pic_title?.trim() || "Penanggung Jawab Anak Perusahaan",
+        pic_email: picEmail,
+        pic_whatsapp: input.pic_whatsapp?.trim() || null,
+        backup_pic_name: null,
+        backup_pic_email: null,
+        backup_pic_whatsapp: null,
+        extra_reminder_emails: [],
+        reminder_channels: ["EMAIL", "INAPP"],
+        account_officer_id: company.account_officer_id,
+        account_officer: company.account_officer ?? null,
+        status: "aktif",
+        updated_at: nowIso,
+        version: 1,
+      };
+
+      const subAdminUser: PortalUser = {
+        id: makeId("pu-sub"),
+        company_id: subCompanyId,
+        full_name: picName,
+        email: picEmail,
+        phone: input.pic_whatsapp?.trim() || null,
+        role: "company_admin",
+        status: "aktif",
+        last_login_at: null,
+        mfa_enabled: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+        version: 1,
+      };
+
+      const pwd = input.admin_password?.trim() || "BkiPortal#2026!";
+
+      persistSnapshot(
+        (prev) => ({
+          ...prev,
+          companies: [...prev.companies, newCompany],
+          users: [...prev.users, subAdminUser],
+          passwords: {
+            ...prev.passwords,
+            [picEmail]: pwd,
+          },
+        }),
+        {
+          toastTitle: `Anak perusahaan "${name}" ditambahkan`,
+          toastDesc: `Kode ${subCode} · Akun admin ${picEmail} siap digunakan secara terisolasi.`,
+        }
+      );
+
+      appendSecurityLog(currentUser.id, "Tambah anak perusahaan", `${name} (${subCode})`);
+      return { ok: true, company: newCompany };
+    },
+    [appendSecurityLog, company, currentUser, db?.users, persistSnapshot, subsidiaries.length]
+  );
+
   const updatePicContactWithOtp = useCallback(
     async (
       payload: {
@@ -1769,12 +1958,24 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
       const nowIso = new Date().toISOString();
       const existing = input.id
-        ? submissions.find((s) => s.id === input.id && s.company_id === currentUser.company_id)
+        ? submissions.find((s) => s.id === input.id && accessibleIdSet.has(s.company_id))
         : undefined;
 
       if (existing && existing.status !== "DRAF" && existing.status !== "PERLU_PERBAIKAN") {
         return { ok: false, error: "Pengajuan yang sedang ditinjau tidak dapat diubah." };
       }
+
+      const renewalOriginCert = input.renewal_of_certificate_id
+        ? db?.certificates.find((c) => c.id === input.renewal_of_certificate_id)
+        : undefined;
+      const targetCompanyId =
+        existing?.company_id ??
+        renewalOriginCert?.company_id ??
+        (input.company_id && accessibleIdSet.has(input.company_id)
+          ? input.company_id
+          : selectedCompanyId !== "ALL" && accessibleIdSet.has(selectedCompanyId)
+            ? selectedCompanyId
+            : currentUser.company_id);
 
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
@@ -1804,7 +2005,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const { data, error } = await supabase
             .from("submissions")
             .insert({
-              company_id: currentUser.company_id,
+              company_id: targetCompanyId,
               certificate_type_id: input.certificate_type_id,
               type: input.type,
               renewal_of_certificate_id:
@@ -1846,7 +2047,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         : {
             id: makeId("sub"),
             number: `SUB-${year}-${String(nextSeq).padStart(6, "0")}`,
-            company_id: currentUser.company_id,
+            company_id: targetCompanyId,
             certificate_type_id: input.certificate_type_id,
             type: input.type,
             renewal_of_certificate_id:
@@ -1876,7 +2077,18 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       return { ok: true, submission: saved };
     },
-    [currentUser, db?.submissions.length, isSupabaseMode, loadSupabaseSnapshot, persistSnapshot, submissions, todayWib]
+    [
+      accessibleIdSet,
+      currentUser,
+      db?.certificates,
+      db?.submissions,
+      isSupabaseMode,
+      loadSupabaseSnapshot,
+      persistSnapshot,
+      selectedCompanyId,
+      submissions,
+      todayWib,
+    ]
   );
 
   const uploadSubmissionDocument = useCallback(
@@ -1904,7 +2116,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       const docId = makeId("doc");
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const filePath = `${currentUser.company_id}/${submissionId}/${docId}-${safeName}`;
+      const filePath = `${sub.company_id}/${submissionId}/${docId}-${safeName}`;
 
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
@@ -1915,7 +2127,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           (await supabase
             ?.from("certificate_documents")
             .insert({
-              company_id: currentUser.company_id,
+              company_id: sub.company_id,
               certificate_id: sub.renewal_of_certificate_id,
               submission_id: submissionId,
               category: "DIUNGGAH_CUSTOMER",
@@ -1939,7 +2151,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       const newDoc: CertificateDocument = {
         id: docId,
-        company_id: currentUser.company_id,
+        company_id: sub.company_id,
         certificate_id: sub.renewal_of_certificate_id,
         submission_id: submissionId,
         order_id: null,
@@ -1978,12 +2190,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       persistSnapshot((prev) => ({
         ...prev,
         documents: prev.documents.filter(
-          (d) => !(d.id === docId && d.company_id === currentUser.company_id && d.uploaded_side === "PORTAL")
+          (d) => !(d.id === docId && accessibleIdSet.has(d.company_id) && d.uploaded_side === "PORTAL")
         ),
       }));
       return { ok: true };
     },
-    [currentUser, persistSnapshot]
+    [accessibleIdSet, currentUser, persistSnapshot]
   );
 
   const submitSubmission = useCallback(
@@ -2542,6 +2754,15 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       nowMs,
       currentUser,
       company,
+      parentCompany,
+      subsidiaries,
+      accessibleCompanies,
+      isParentCompany,
+      canManageSubsidiaries,
+      selectedCompanyId,
+      setSelectedCompanyId,
+      getCompanyName,
+      getCompanyCertSummary,
       companyUsers,
       certificateTypes,
       certificates,
@@ -2571,6 +2792,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       getCertificateType,
       canRequestRenewal,
       createSignedDocumentUrl,
+      createSubsidiaryCompany,
       updatePicContactWithOtp,
       proposeCompanyLegalChange,
       updateReminderPreferences,
@@ -2599,6 +2821,15 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       nowMs,
       currentUser,
       company,
+      parentCompany,
+      subsidiaries,
+      accessibleCompanies,
+      isParentCompany,
+      canManageSubsidiaries,
+      selectedCompanyId,
+      setSelectedCompanyId,
+      getCompanyName,
+      getCompanyCertSummary,
       companyUsers,
       certificateTypes,
       certificates,
@@ -2628,6 +2859,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       getCertificateType,
       canRequestRenewal,
       createSignedDocumentUrl,
+      createSubsidiaryCompany,
       updatePicContactWithOtp,
       proposeCompanyLegalChange,
       updateReminderPreferences,

@@ -56,6 +56,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     maintenanceMode,
     currentUser,
     company,
+    parentCompany,
+    subsidiaries,
+    accessibleCompanies,
+    isParentCompany,
+    selectedCompanyId,
+    setSelectedCompanyId,
     notifications,
     unreadNotifCount,
     connectionState,
@@ -139,6 +145,28 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           </Link>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5">
+            {/* Pemilih Cakupan Induk & Anak Perusahaan */}
+            {isParentCompany && (
+              <div className="hidden lg:flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-1 text-xs">
+                <Building2 size={13} className="text-sky-200 shrink-0" />
+                <select
+                  aria-label="Filter perusahaan (Induk dan Anak Perusahaan)"
+                  value={selectedCompanyId}
+                  onChange={(e) => setSelectedCompanyId(e.target.value)}
+                  className="max-w-[200px] bg-transparent text-xs font-medium text-white focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL" className="text-gray-900">
+                    Semua ({accessibleCompanies.length} Perusahaan)
+                  </option>
+                  {accessibleCompanies.map((c) => (
+                    <option key={c.id} value={c.id} className="text-gray-900">
+                      {c.parent_company_id ? `Anak · ${c.name}` : `Induk · ${c.name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Indikator Realtime (desain.md 7.6) */}
             <div
               role="status"
@@ -349,8 +377,18 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                       {currentUser.full_name}
                     </p>
                     <p className="text-xs text-gray-500 truncate">{currentUser.email}</p>
-                    <div className="mt-2">
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <RoleBadge role={currentUser.role} />
+                      {parentCompany && (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200">
+                          Anak: {parentCompany.name}
+                        </span>
+                      )}
+                      {isParentCompany && (
+                        <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-800 border border-sky-200">
+                          Induk ({subsidiaries.length} Anak)
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="mt-1 space-y-0.5">

@@ -18,6 +18,8 @@ import type { DocCategory } from "@/types/database";
 
 export default function MyDokumenPage() {
   const {
+    isParentCompany,
+    getCompanyName,
     documents,
     certificates,
     submissions,
@@ -207,6 +209,7 @@ export default function MyDokumenPage() {
                         {doc.uploaded_side === "PORTAL"
                           ? "Diunggah perusahaan"
                           : "Diterbitkan BKI Komersil"}
+                        {isParentCompany ? ` · ${getCompanyName(doc.company_id)}` : ""}
                       </p>
                     </td>
                     <td className="px-4 py-3.5">

@@ -85,6 +85,7 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
     const raw = (await res.json()) as UpstreamSnapshotPayload;
     const companies: Company[] = (raw.companies ?? []).map((c) => ({
       id: String(c.id),
+      parent_company_id: (c.parent_company_id as string | null) ?? null,
       code: (c.code as string | null) ?? null,
       name: String(c.name ?? ""),
       npwp: (c.npwp as string | null) ?? null,
