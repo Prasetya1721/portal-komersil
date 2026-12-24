@@ -27,8 +27,11 @@ export function getDevAccessKey(): string {
   return process.env.DEV_ACCESS_KEY?.trim() || DEFAULT_DEV_ACCESS_KEY;
 }
 
-export function getDevStealthPath(): string {
-  const raw = process.env.DEV_ROUTE_SLUG?.trim() || DEFAULT_DEV_STEALTH_PATH;
+export function getDevStealthPath(runtimeStealthPath?: string | null): string {
+  const raw =
+    process.env.DEV_ROUTE_SLUG?.trim() ||
+    runtimeStealthPath?.trim() ||
+    DEFAULT_DEV_STEALTH_PATH;
   const normalized = raw.startsWith("/") ? raw : `/${raw}`;
   return normalized.replace(/\/+$/, "") || DEFAULT_DEV_STEALTH_PATH;
 }
@@ -94,21 +97,32 @@ export async function verifyDevCredentials(
   passwordInput: string,
   accessKeyInput: string,
   runtimePasswordHash?: string | null,
-  runtimeUsername?: string | null
+  runtimeUsername?: string | null,
+  runtimeAccessKeyHash?: string | null
 ): Promise<boolean> {
   const normalizedInputUser = usernameInput.trim().toLowerCase();
   const expectedUser = getDevUsername(runtimeUsername).toLowerCase();
   const trimmedKey = accessKeyInput.trim();
   if (!normalizedInputUser || !passwordInput || !trimmedKey) return false;
 
-  const [userA, userB, keyA, keyB] = await Promise.all([
+  const [userA, userB] = await Promise.all([
     sha256(normalizedInputUser),
     sha256(expectedUser),
-    sha256(trimmedKey),
-    sha256(getDevAccessKey()),
   ]);
   const userValid = constantTimeEqual(userA, userB);
-  const keyValid = constantTimeEqual(keyA, keyB);
+
+  const envKey = process.env.DEV_ACCESS_KEY?.trim();
+  let keyValid = false;
+  if (!envKey && runtimeAccessKeyHash) {
+    const [keyA, expectedKeyBytes] = await Promise.all([
+      sha256(trimmedKey),
+      Promise.resolve(fromHex(runtimeAccessKeyHash)),
+    ]);
+    keyValid = expectedKeyBytes ? constantTimeEqual(keyA, expectedKeyBytes) : false;
+  } else {
+    const [keyA, keyB] = await Promise.all([sha256(trimmedKey), sha256(getDevAccessKey())]);
+    keyValid = constantTimeEqual(keyA, keyB);
+  }
 
   const envPwd = process.env.DEV_ACCESS_PASSWORD?.trim();
   let pwdValid = false;

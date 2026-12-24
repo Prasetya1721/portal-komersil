@@ -24,6 +24,8 @@ import {
 import {
   getEffectiveSupabaseCredentials,
   getPublicRuntimeConfig,
+  hydrateDevRuntimeConfigFromSupabase,
+  readDevRuntimeConfig,
 } from "@/lib/runtime-config";
 
 const PUBLIC_AUTH_PATHS = [
@@ -64,7 +66,20 @@ export async function proxy(request: NextRequest) {
   const devToken = request.cookies.get(DEV_SESSION_COOKIE)?.value;
   const devSession = await verifyDevSessionToken(devToken);
   const hasDevSession = devSession.valid;
-  const stealthPath = getDevStealthPath();
+
+  let runtimeDevCfg = readDevRuntimeConfig();
+  const isKnownNonStealthRoute =
+    pathname === "/" ||
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/_next") ||
+    PUBLIC_AUTH_PATHS.some((p) => pathname.startsWith(p)) ||
+    ["/dashboard", "/my-company", "/sertifikat", "/dokumen", "/submission", "/order", "/notifikasi", "/profil", "/lainnya", "/dev"].some(
+      (p) => pathname.startsWith(p)
+    );
+  if (!isKnownNonStealthRoute && /^\/[a-z0-9_-]{4,64}$/i.test(pathname)) {
+    runtimeDevCfg = await hydrateDevRuntimeConfigFromSupabase().catch(() => runtimeDevCfg);
+  }
+  const stealthPath = getDevStealthPath(runtimeDevCfg.devStealthPath);
 
   // Gerbang rahasia Developer (tidak terlihat di UI publik; membuka /dev/login via cookie HttpOnly singkat)
   if (pathname === stealthPath) {

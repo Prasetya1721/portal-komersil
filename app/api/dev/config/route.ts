@@ -1,5 +1,13 @@
 import { NextResponse } from "next/server";
-import { getDevUsername, hashDevPassword, isUsingCustomDevEnv } from "@/lib/dev-auth";
+import {
+  DEV_SESSION_COOKIE,
+  DEV_SESSION_MAX_AGE_SECONDS,
+  createDevSessionToken,
+  getDevStealthPath,
+  getDevUsername,
+  hashDevPassword,
+  isUsingCustomDevEnv,
+} from "@/lib/dev-auth";
 import { requireDevApiSession } from "@/lib/dev-session-server";
 import { isPortalGateEnabled } from "@/lib/portal-gate";
 import {
@@ -42,6 +50,8 @@ function buildSanitizedDevConfigResponse() {
       announcementBanner: runtime.announcementBanner,
       idleTimeoutMinutes: runtime.idleTimeoutMinutes,
       devUsername: getDevUsername(runtime.devUsername),
+      devStealthPath: getDevStealthPath(runtime.devStealthPath),
+      hasCustomDevKey: Boolean(runtime.devAccessKeyHash || process.env.DEV_ACCESS_KEY?.trim()),
       updatedAt: runtime.updatedAt,
       updatedBy: runtime.updatedBy,
     },
@@ -58,6 +68,8 @@ function buildSanitizedDevConfigResponse() {
       usingCustomDevEnv: isUsingCustomDevEnv(),
       canRotateDevUser: !process.env.DEV_ACCESS_USER?.trim(),
       canRotateDevPassword: !process.env.DEV_ACCESS_PASSWORD?.trim(),
+      canRotateDevKey: !process.env.DEV_ACCESS_KEY?.trim(),
+      canRotateDevStealthPath: !process.env.DEV_ROUTE_SLUG?.trim(),
       appUrl: process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000",
       timezone: process.env.NEXT_PUBLIC_TIMEZONE?.trim() || "Asia/Pontianak",
     },
@@ -187,13 +199,77 @@ export async function PUT(request: Request) {
         { status: 400 }
       );
     }
-    if (body.newDevPassword.length < 10) {
+    if (body.newDevPassword.length < 8) {
       return NextResponse.json(
-        { error: "Kata sandi dev baru minimal 10 karakter." },
+        { error: "Kata sandi dev baru minimal 8 karakter." },
         { status: 400 }
       );
     }
     devPasswordHash = await hashDevPassword(body.newDevPassword);
+  }
+
+  let devAccessKeyHash = current.devAccessKeyHash;
+  if (typeof body.newDevAccessKey === "string" && body.newDevAccessKey.trim()) {
+    if (process.env.DEV_ACCESS_KEY?.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            "DEV_ACCESS_KEY dikunci melalui environment variable (.env). Ubah langsung di environment server.",
+        },
+        { status: 400 }
+      );
+    }
+    const cleanKey = body.newDevAccessKey.trim();
+    if (cleanKey.length < 4) {
+      return NextResponse.json(
+        { error: "Kunci akses developer minimal 4 karakter." },
+        { status: 400 }
+      );
+    }
+    devAccessKeyHash = await hashDevPassword(cleanKey);
+  }
+
+  let devStealthPath = current.devStealthPath;
+  if (typeof body.newDevStealthPath === "string" && body.newDevStealthPath.trim()) {
+    if (process.env.DEV_ROUTE_SLUG?.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            "DEV_ROUTE_SLUG dikunci melalui environment variable (.env). Ubah langsung di environment server.",
+        },
+        { status: 400 }
+      );
+    }
+    const slug = body.newDevStealthPath.trim().replace(/^\/+|\/+$/g, "");
+    const reserved = new Set([
+      "dev",
+      "login",
+      "akses",
+      "pemeliharaan",
+      "dashboard",
+      "my-company",
+      "sertifikat",
+      "dokumen",
+      "submission",
+      "order",
+      "notifikasi",
+      "profil",
+      "lainnya",
+      "api",
+      "lupa-kata-sandi",
+      "atur-ulang-kata-sandi",
+      "terima-undangan",
+    ]);
+    if (!/^[a-z0-9_-]{4,64}$/i.test(slug) || reserved.has(slug.toLowerCase())) {
+      return NextResponse.json(
+        {
+          error:
+            "URL masuk rahasia harus 4-64 karakter (huruf, angka, '-' atau '_') dan tidak boleh memakai nama halaman portal.",
+        },
+        { status: 400 }
+      );
+    }
+    devStealthPath = `/${slug}`;
   }
 
   const savedCfg = writeDevRuntimeConfig({
@@ -230,6 +306,8 @@ export async function PUT(request: Request) {
         : current.idleTimeoutMinutes,
     devUsername,
     devPasswordHash,
+    devAccessKeyHash,
+    devStealthPath,
     updatedBy: auth.username,
   });
 
@@ -246,10 +324,26 @@ export async function PUT(request: Request) {
     });
   }
 
-  return NextResponse.json({
+  const response = NextResponse.json({
     ok: true,
     supabaseSyncResult,
     envSyncResult,
     ...buildSanitizedDevConfigResponse(),
   });
+
+  if (devUsername && devUsername !== auth.username) {
+    const isHttps =
+      request.headers.get("x-forwarded-proto") === "https" ||
+      new URL(request.url).protocol === "https:";
+    const refreshedToken = await createDevSessionToken(devUsername);
+    response.cookies.set(DEV_SESSION_COOKIE, refreshedToken, {
+      httpOnly: true,
+      sameSite: "strict",
+      secure: isHttps,
+      path: "/",
+      maxAge: DEV_SESSION_MAX_AGE_SECONDS,
+    });
+  }
+
+  return response;
 }

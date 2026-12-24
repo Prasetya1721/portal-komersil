@@ -19,6 +19,8 @@ export interface DevRuntimeConfig {
   idleTimeoutMinutes: number;
   devUsername: string | null;
   devPasswordHash: string | null;
+  devAccessKeyHash: string | null;
+  devStealthPath: string | null;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -62,6 +64,8 @@ const DEFAULT_CONFIG: DevRuntimeConfig = {
   idleTimeoutMinutes: 30,
   devUsername: null,
   devPasswordHash: null,
+  devAccessKeyHash: null,
+  devStealthPath: null,
   updatedAt: null,
   updatedBy: null,
 };
@@ -151,6 +155,9 @@ export function writeDevRuntimeConfig(next: DevRuntimeConfig): DevRuntimeConfig 
       next.maintenanceMessage.trim() || DEFAULT_CONFIG.maintenanceMessage,
     announcementBanner: next.announcementBanner.trim(),
     devUsername: next.devUsername?.trim().toLowerCase() || null,
+    devStealthPath: next.devStealthPath
+      ? `/${next.devStealthPath.trim().replace(/^\/+|\/+$/g, "")}`
+      : null,
     updatedAt: new Date().toISOString(),
   });
 

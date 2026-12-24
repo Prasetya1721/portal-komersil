@@ -85,7 +85,8 @@ export async function POST(request: Request) {
     password,
     accessKey,
     runtime.devPasswordHash,
-    runtime.devUsername
+    runtime.devUsername,
+    runtime.devAccessKeyHash
   );
 
   if (!valid) {

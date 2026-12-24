@@ -17,6 +17,8 @@ import {
   KeyRound,
   Link2,
   LogOut,
+  Pencil,
+  Plus,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -26,6 +28,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  Users,
   Wifi,
   WifiOff,
   Wrench,
@@ -34,13 +37,36 @@ import {
 import { Logo } from "@/components/brand/Logo";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
 import { Input, Select, Textarea } from "@/components/ui/Input";
 import { usePortal } from "@/lib/portal-context";
 import { buildInitialSeedSnapshot, type LocalDatabaseSnapshot } from "@/lib/seed-data";
 import { createDevRealtimeClient } from "@/lib/supabase/client";
 import { cn, formatDateTimeWib, getTodayWibDateString } from "@/lib/utils";
 
-type DevTab = "database" | "web" | "inspect";
+type DevTab = "database" | "accounts" | "web" | "inspect";
+
+interface ManagedPortalUser {
+  id: string;
+  company_id: string;
+  parent_company_id?: string | null;
+  access_scope?: "induk_dan_anak" | "perusahaan_saja";
+  full_name: string;
+  email: string;
+  phone: string | null;
+  role: "company_admin" | "company_staff" | "company_viewer";
+  status: "aktif" | "nonaktif" | "diundang";
+  mfa_enabled?: boolean;
+  last_login_at?: string | null;
+}
+
+interface ManagedCompanyOption {
+  id: string;
+  code: string | null;
+  name: string;
+  parent_company_id?: string | null;
+  status: string;
+}
 
 interface DevConfigResponse {
   config: {
@@ -59,6 +85,8 @@ interface DevConfigResponse {
     announcementBanner: string;
     idleTimeoutMinutes: number;
     devUsername?: string;
+    devStealthPath?: string;
+    hasCustomDevKey?: boolean;
     updatedAt: string | null;
     updatedBy: string | null;
   };
@@ -80,6 +108,8 @@ interface DevConfigResponse {
     usingCustomDevEnv: boolean;
     canRotateDevUser?: boolean;
     canRotateDevPassword: boolean;
+    canRotateDevKey?: boolean;
+    canRotateDevStealthPath?: boolean;
     appUrl: string;
     timezone: string;
   };
@@ -187,11 +217,38 @@ export default function DevConsolePage() {
   const [announcementBanner, setAnnouncementBanner] = useState("");
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(30);
 
-  // Rotasi akun & password dev
+  // Rotasi akun & kredensial dev
   const [newDevUsername, setNewDevUsername] = useState("");
+  const [newDevStealthPath, setNewDevStealthPath] = useState("");
   const [newDevPassword, setNewDevPassword] = useState("");
   const [confirmDevPassword, setConfirmDevPassword] = useState("");
+  const [newDevAccessKey, setNewDevAccessKey] = useState("");
+  const [showNewDevPwd, setShowNewDevPwd] = useState(false);
+  const [showNewDevKey, setShowNewDevKey] = useState(false);
   const [pwdMessage, setPwdMessage] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  // Manajemen Akun Portal Customer (portal_users)
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsWritable, setAccountsWritable] = useState(false);
+  const [accountsSource, setAccountsSource] = useState<string>("none");
+  const [portalAccounts, setPortalAccounts] = useState<ManagedPortalUser[]>([]);
+  const [companyOptions, setCompanyOptions] = useState<ManagedCompanyOption[]>([]);
+  const [accountSearch, setAccountSearch] = useState("");
+  const [accountModalMode, setAccountModalMode] = useState<"create" | "edit" | null>(null);
+  const [accountForm, setAccountForm] = useState({
+    id: "",
+    full_name: "",
+    email: "",
+    phone: "",
+    company_id: "",
+    role: "company_staff" as "company_admin" | "company_staff" | "company_viewer",
+    status: "aktif" as "aktif" | "nonaktif" | "diundang",
+    access_scope: "induk_dan_anak" as "induk_dan_anak" | "perusahaan_saja",
+    password: "",
+    reset_mfa: false,
+  });
+  const [accountError, setAccountError] = useState("");
+  const [accountSaving, setAccountSaving] = useState(false);
 
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingDb, setTestingDb] = useState(false);
@@ -276,6 +333,7 @@ export default function DevConsolePage() {
       setAnnouncementBanner(cfgJson.config.announcementBanner);
       setIdleTimeoutMinutes(cfgJson.config.idleTimeoutMinutes);
       setNewDevUsername(cfgJson.config.devUsername || authJson.username || "");
+      setNewDevStealthPath(cfgJson.config.devStealthPath || "/ops-bki-sys-7q9x");
     } catch {
       notifyToast({
         title: "Gagal memuat konfigurasi dev",
@@ -431,9 +489,12 @@ export default function DevConsolePage() {
         if (newDevUsername.trim()) {
           payload.newDevUsername = newDevUsername.trim().toLowerCase();
         }
+        if (newDevStealthPath.trim()) {
+          payload.newDevStealthPath = newDevStealthPath.trim();
+        }
         if (newDevPassword.length > 0) {
-          if (newDevPassword.length < 10) {
-            setPwdMessage({ tone: "err", text: "Kata sandi dev baru minimal 10 karakter." });
+          if (newDevPassword.length < 8) {
+            setPwdMessage({ tone: "err", text: "Kata sandi dev baru minimal 8 karakter." });
             setSavingConfig(false);
             return;
           }
@@ -443,6 +504,14 @@ export default function DevConsolePage() {
             return;
           }
           payload.newDevPassword = newDevPassword;
+        }
+        if (newDevAccessKey.trim()) {
+          if (newDevAccessKey.trim().length < 4) {
+            setPwdMessage({ tone: "err", text: "Kunci akses dev baru minimal 4 karakter." });
+            setSavingConfig(false);
+            return;
+          }
+          payload.newDevAccessKey = newDevAccessKey.trim();
         }
       }
 
@@ -470,7 +539,12 @@ export default function DevConsolePage() {
       if (options?.includePassword) {
         setNewDevPassword("");
         setConfirmDevPassword("");
-        setPwdMessage({ tone: "ok", text: "Kata sandi akses dev berhasil diperbarui." });
+        setNewDevAccessKey("");
+        setDevUsername((json as DevConfigResponse).config.devUsername || devUsername);
+        setPwdMessage({
+          tone: "ok",
+          text: "Kredensial / jalur akses akun developer berhasil diperbarui.",
+        });
       }
 
       await reloadRuntimeConfig();
@@ -617,6 +691,131 @@ export default function DevConsolePage() {
     }
   }
 
+  async function fetchPortalAccounts() {
+    setAccountsLoading(true);
+    try {
+      const res = await fetch("/api/dev/accounts", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        ok?: boolean;
+        writable?: boolean;
+        source?: string;
+        accounts?: ManagedPortalUser[];
+        companies?: ManagedCompanyOption[];
+      };
+      setAccountsWritable(Boolean(json.writable));
+      setAccountsSource(json.source ?? "none");
+      setPortalAccounts(json.accounts ?? []);
+      setCompanyOptions(json.companies ?? []);
+    } finally {
+      setAccountsLoading(false);
+    }
+  }
+
+  function openCreateAccountModal() {
+    setAccountError("");
+    setAccountForm({
+      id: "",
+      full_name: "",
+      email: "",
+      phone: "",
+      company_id: companyOptions[0]?.id ?? "",
+      role: "company_staff",
+      status: "aktif",
+      access_scope: "induk_dan_anak",
+      password: "",
+      reset_mfa: false,
+    });
+    setAccountModalMode("create");
+  }
+
+  function openEditAccountModal(acc: ManagedPortalUser) {
+    setAccountError("");
+    setAccountForm({
+      id: acc.id,
+      full_name: acc.full_name,
+      email: acc.email,
+      phone: acc.phone ?? "",
+      company_id: acc.company_id,
+      role: acc.role,
+      status: acc.status,
+      access_scope: acc.access_scope ?? "induk_dan_anak",
+      password: "",
+      reset_mfa: false,
+    });
+    setAccountModalMode("edit");
+  }
+
+  async function handleSavePortalAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setAccountError("");
+    setAccountSaving(true);
+    try {
+      const isCreate = accountModalMode === "create";
+      const res = await fetch("/api/dev/accounts", {
+        method: isCreate ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          isCreate
+            ? {
+                full_name: accountForm.full_name,
+                email: accountForm.email,
+                phone: accountForm.phone,
+                company_id: accountForm.company_id,
+                role: accountForm.role,
+                access_scope: accountForm.access_scope,
+                password: accountForm.password,
+              }
+            : {
+                id: accountForm.id,
+                full_name: accountForm.full_name,
+                email: accountForm.email,
+                phone: accountForm.phone,
+                role: accountForm.role,
+                status: accountForm.status,
+                access_scope: accountForm.access_scope,
+                new_password: accountForm.password || undefined,
+                reset_mfa: accountForm.reset_mfa,
+              }
+        ),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setAccountError(json?.error ?? "Gagal menyimpan akun portal.");
+        return;
+      }
+      setAccountModalMode(null);
+      await fetchPortalAccounts();
+      notifyToast({
+        title: isCreate ? "Akun portal baru ditambahkan" : "Akun portal berhasil diperbarui",
+        description: accountForm.email,
+        tone: "success",
+      });
+    } finally {
+      setAccountSaving(false);
+    }
+  }
+
+  async function handleDeletePortalAccount(acc: ManagedPortalUser) {
+    const res = await fetch(`/api/dev/accounts?id=${encodeURIComponent(acc.id)}`, {
+      method: "DELETE",
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      notifyToast({
+        title: "Gagal menghapus akun",
+        description: json?.error ?? "Terjadi kesalahan.",
+        tone: "danger",
+      });
+      return;
+    }
+    await fetchPortalAccounts();
+    notifyToast({
+      title: `Akun ${acc.email} dihapus`,
+      tone: "info",
+    });
+  }
+
   async function handleDevLogout() {
     disconnectRealtimeMonitor();
     await fetch("/api/dev/auth", { method: "DELETE" }).catch(() => undefined);
@@ -746,6 +945,7 @@ export default function DevConsolePage() {
           <div className="mx-auto flex max-w-[1200px] gap-1 overflow-x-auto px-4 sm:px-6 lg:px-8">
             {[
               { id: "database" as const, label: "Koneksi Database & Realtime", Icon: Database },
+              { id: "accounts" as const, label: "Edit Akun & Akses", Icon: Users },
               { id: "web" as const, label: "Pemeliharaan & Pengaturan Web", Icon: Wrench },
               { id: "inspect" as const, label: "Inspeksi Database & Snapshot", Icon: Activity },
             ].map(({ id, label, Icon }) => {
@@ -754,7 +954,12 @@ export default function DevConsolePage() {
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => {
+                    setActiveTab(id);
+                    if (id === "accounts" && portalAccounts.length === 0 && !accountsLoading) {
+                      void fetchPortalAccounts();
+                    }
+                  }}
                   className={cn(
                     "inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer transition-colors",
                     active
@@ -1322,7 +1527,281 @@ export default function DevConsolePage() {
           </div>
         )}
 
-        {/* TAB 2: PEMELIHARAAN & PENGATURAN WEB */}
+        {/* TAB 2: EDIT AKUN DEVELOPER & AKUN PORTAL CUSTOMER */}
+        {activeTab === "accounts" && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <Card className="lg:col-span-5">
+                <CardHeader>
+                  <div className="flex items-center gap-2">
+                    <KeyRound size={17} className="text-[var(--primary)]" />
+                    <div>
+                      <h2 className="text-base font-semibold text-gray-900">
+                        Edit Akun Developer (Konsol Ini)
+                      </h2>
+                      <p className="text-xs text-gray-500">
+                        Ubah user, kata sandi, kunci akses, &amp; URL masuk agar mudah diingat
+                      </p>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardBody className="space-y-4">
+                  <Input
+                    label="User / Email Developer"
+                    type="text"
+                    disabled={!data.environment.canRotateDevUser}
+                    placeholder="dev@bki-portal.id"
+                    value={newDevUsername}
+                    onChange={(e) => setNewDevUsername(e.target.value)}
+                    hint={
+                      !data.environment.canRotateDevUser
+                        ? "Dikunci oleh env DEV_ACCESS_USER di Vercel."
+                        : "Contoh: admin.dev@bki.co.id atau devbki"
+                    }
+                  />
+
+                  <div className="space-y-1.5">
+                    <Input
+                      label="URL Rahasia Masuk Dev (Stealth Path)"
+                      type="text"
+                      disabled={!data.environment.canRotateDevStealthPath}
+                      placeholder="/dev-bki-pontianak"
+                      value={newDevStealthPath}
+                      onChange={(e) => setNewDevStealthPath(e.target.value)}
+                      hint={
+                        !data.environment.canRotateDevStealthPath
+                          ? "Dikunci oleh env DEV_ROUTE_SLUG di Vercel."
+                          : "Hanya 4-64 huruf/angka/'-'/'_'. Halaman ini tidak muncul di menu publik."
+                      }
+                      rightSlot={
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const origin =
+                              typeof window !== "undefined" ? window.location.origin : "";
+                            const clean = newDevStealthPath.startsWith("/")
+                              ? newDevStealthPath
+                              : `/${newDevStealthPath}`;
+                            void navigator.clipboard?.writeText(`${origin}${clean}`);
+                            notifyToast({
+                              title: "Tautan masuk rahasia disalin",
+                              description: `${origin}${clean}`,
+                              tone: "info",
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                        >
+                          <Copy size={13} />
+                          <span>Salin</span>
+                        </button>
+                      }
+                    />
+                  </div>
+
+                  <Input
+                    label="Kata Sandi Dev Baru (min. 8 karakter)"
+                    type={showNewDevPwd ? "text" : "password"}
+                    disabled={!data.environment.canRotateDevPassword}
+                    placeholder="Kosongkan jika tidak ingin mengganti"
+                    value={newDevPassword}
+                    onChange={(e) => setNewDevPassword(e.target.value)}
+                    rightSlot={
+                      <button
+                        type="button"
+                        onClick={() => setShowNewDevPwd((v) => !v)}
+                        className="p-1.5 text-gray-500 hover:text-gray-800 cursor-pointer"
+                      >
+                        {showNewDevPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    }
+                  />
+
+                  <Input
+                    label="Konfirmasi Kata Sandi Dev Baru"
+                    type={showNewDevPwd ? "text" : "password"}
+                    disabled={!data.environment.canRotateDevPassword}
+                    placeholder="Ulangi kata sandi baru"
+                    value={confirmDevPassword}
+                    onChange={(e) => setConfirmDevPassword(e.target.value)}
+                  />
+
+                  <Input
+                    label="Kunci Akses / PIN Dev Baru (min. 4 karakter)"
+                    type={showNewDevKey ? "text" : "password"}
+                    disabled={!data.environment.canRotateDevKey}
+                    placeholder="Kosongkan jika tidak ingin mengganti"
+                    value={newDevAccessKey}
+                    onChange={(e) => setNewDevAccessKey(e.target.value)}
+                    hint={
+                      !data.environment.canRotateDevKey
+                        ? "Dikunci oleh env DEV_ACCESS_KEY di Vercel."
+                        : "Mis. BKI2026 atau kode rahasia yang mudah diingat."
+                    }
+                    rightSlot={
+                      <button
+                        type="button"
+                        onClick={() => setShowNewDevKey((v) => !v)}
+                        className="p-1.5 text-gray-500 hover:text-gray-800 cursor-pointer"
+                      >
+                        {showNewDevKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    }
+                  />
+
+                  {pwdMessage && (
+                    <p
+                      className={cn(
+                        "text-xs font-medium",
+                        pwdMessage.tone === "ok" ? "text-emerald-700" : "text-red-600"
+                      )}
+                    >
+                      {pwdMessage.text}
+                    </p>
+                  )}
+
+                  <Button
+                    variant="primary"
+                    loading={savingConfig}
+                    loadingText="Menyimpan kredensial…"
+                    leftIcon={<Save size={15} />}
+                    onClick={() => void handleSaveConfig({ includePassword: true })}
+                  >
+                    Simpan Akun Developer
+                  </Button>
+                </CardBody>
+              </Card>
+
+              <Card className="lg:col-span-7">
+                <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-gray-900">
+                      Kelola &amp; Edit Akun Portal Customer
+                    </h2>
+                    <p className="text-xs text-gray-500">
+                      Sumber:{" "}
+                      <strong className="uppercase">{accountsSource}</strong>{" "}
+                      {accountsWritable
+                        ? "(Edit langsung ke Supabase terpadu)"
+                        : "(Hanya baca — isi SUPABASE_SERVICE_ROLE_KEY untuk edit langsung)"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={accountsLoading}
+                      leftIcon={<RefreshCw size={14} />}
+                      onClick={() => void fetchPortalAccounts()}
+                    >
+                      Muat Ulang
+                    </Button>
+                    {accountsWritable && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        leftIcon={<Plus size={14} />}
+                        onClick={openCreateAccountModal}
+                      >
+                        Tambah Akun
+                      </Button>
+                    )}
+                  </div>
+                </CardHeader>
+                <CardBody className="space-y-4">
+                  <Input
+                    label="Cari Akun (Nama / Email)"
+                    placeholder="Ketik nama atau email akun…"
+                    value={accountSearch}
+                    onChange={(e) => setAccountSearch(e.target.value)}
+                  />
+
+                  {portalAccounts.length === 0 ? (
+                    <div className="rounded-[var(--radius-md)] border border-dashed border-gray-300 p-6 text-center text-xs text-gray-500">
+                      Belum ada akun portal yang dimuat atau tabel <code className="font-mono">portal_users</code> masih kosong.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-gray-200 rounded-[var(--radius-md)] border border-gray-200 max-h-[460px] overflow-y-auto">
+                      {portalAccounts
+                        .filter((acc) => {
+                          const q = accountSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            acc.full_name.toLowerCase().includes(q) ||
+                            acc.email.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((acc) => {
+                          const comp = companyOptions.find((c) => c.id === acc.company_id);
+                          return (
+                            <div
+                              key={acc.id}
+                              className="flex flex-col gap-2 p-3 text-xs sm:flex-row sm:items-center sm:justify-between hover:bg-gray-50"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold text-gray-900">
+                                    {acc.full_name}
+                                  </span>
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+                                    {acc.role}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "rounded px-1.5 py-0.5 text-[11px] font-medium",
+                                      acc.status === "aktif"
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-gray-100 text-gray-600"
+                                    )}
+                                  >
+                                    {acc.status}
+                                  </span>
+                                  {acc.mfa_enabled && (
+                                    <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
+                                      MFA Aktif
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-mono text-gray-600 truncate">{acc.email}</p>
+                                <p className="text-gray-500 truncate">
+                                  {comp?.name ?? acc.company_id} · Cakupan:{" "}
+                                  {acc.access_scope === "perusahaan_saja"
+                                    ? "Perusahaan saja"
+                                    : "Induk & Anak"}
+                                </p>
+                              </div>
+
+                              {accountsWritable && (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    leftIcon={<Pencil size={13} />}
+                                    onClick={() => openEditAccountModal(acc)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <Button
+                                    variant="danger"
+                                    size="sm"
+                                    leftIcon={<Trash2 size={13} />}
+                                    onClick={() => void handleDeletePortalAccount(acc)}
+                                  >
+                                    Hapus
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: PEMELIHARAAN & PENGATURAN WEB */}
         {activeTab === "web" && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <div className="space-y-6 lg:col-span-7">
@@ -1419,75 +1898,23 @@ export default function DevConsolePage() {
                   <div className="flex items-center gap-2">
                     <KeyRound size={17} className="text-[var(--primary)]" />
                     <h2 className="text-base font-semibold text-gray-900">
-                      Keamanan Akun Developer
+                      Keamanan &amp; Edit Akun Developer
                     </h2>
                   </div>
                 </CardHeader>
-                <CardBody className="space-y-4">
-                  {!data.environment.canRotateDevPassword ? (
-                    <div className="rounded-[var(--radius-md)] border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-900">
-                      Kata sandi dev saat ini dikunci oleh environment variable{" "}
-                      <code className="font-mono font-semibold">DEV_ACCESS_PASSWORD</code> di
-                      server. Ubah langsung pada file konfigurasi environment server untuk
-                      menggantinya.
-                    </div>
-                  ) : (
-                    <>
-                      <p className="text-xs text-gray-600">
-                        Kelola user dan kata sandi akun developer (<code className="font-mono">{devUsername}</code>
-                        ). Pada Supabase Terpadu, perubahan runtime tersimpan persisten di{" "}
-                        <code className="font-mono">portal_runtime_config</code> dan tidak pernah
-                        dicampur dengan akun customer.
-                      </p>
-                      <Input
-                        label="User / Email Developer"
-                        type="text"
-                        disabled={!data.environment.canRotateDevUser}
-                        placeholder="dev@bki-portal.id"
-                        value={newDevUsername}
-                        onChange={(e) => setNewDevUsername(e.target.value)}
-                        hint={
-                          !data.environment.canRotateDevUser
-                            ? "Dikunci melalui env DEV_ACCESS_USER di Vercel."
-                            : undefined
-                        }
-                      />
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <Input
-                          label="Kata Sandi Dev Baru (Opsional)"
-                          type="password"
-                          placeholder="Minimal 10 karakter"
-                          value={newDevPassword}
-                          onChange={(e) => setNewDevPassword(e.target.value)}
-                        />
-                        <Input
-                          label="Konfirmasi Kata Sandi Dev"
-                          type="password"
-                          placeholder="Ulangi kata sandi baru"
-                          value={confirmDevPassword}
-                          onChange={(e) => setConfirmDevPassword(e.target.value)}
-                        />
-                      </div>
-                      {pwdMessage && (
-                        <p
-                          className={cn(
-                            "text-xs font-medium",
-                            pwdMessage.tone === "ok" ? "text-emerald-700" : "text-red-600"
-                          )}
-                        >
-                          {pwdMessage.text}
-                        </p>
-                      )}
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        loading={savingConfig}
-                        onClick={() => void handleSaveConfig({ includePassword: true })}
-                      >
-                        Simpan Kredensial Developer
-                      </Button>
-                    </>
-                  )}
+                <CardBody className="space-y-3">
+                  <p className="text-xs text-gray-600">
+                    Akun aktif: <strong className="font-mono">{devUsername}</strong> · Jalur masuk rahasia:{" "}
+                    <strong className="font-mono">{data.config.devStealthPath ?? "/ops-bki-sys-7q9x"}</strong>
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<KeyRound size={14} />}
+                    onClick={() => setActiveTab("accounts")}
+                  >
+                    Buka Menu Edit Akun &amp; Kredensial
+                  </Button>
                 </CardBody>
               </Card>
             </div>
@@ -1805,6 +2232,163 @@ export default function DevConsolePage() {
           </div>
         )}
       </main>
+
+      <Dialog
+        open={accountModalMode !== null}
+        onClose={() => setAccountModalMode(null)}
+        title={
+          accountModalMode === "create"
+            ? "Tambah Akun Portal Customer"
+            : `Edit Akun — ${accountForm.email}`
+        }
+        description="Perubahan disimpan langsung ke tabel portal_users pada Supabase terpadu."
+      >
+        <form onSubmit={(e) => void handleSavePortalAccount(e)} className="space-y-3.5">
+          {accountError && (
+            <div className="rounded-[var(--radius-sm)] border border-red-200 bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger)]">
+              {accountError}
+            </div>
+          )}
+
+          {accountModalMode === "create" && (
+            <Select
+              label="Perusahaan"
+              required
+              value={accountForm.company_id}
+              onChange={(e) =>
+                setAccountForm({ ...accountForm, company_id: e.target.value })
+              }
+            >
+              <option value="">— Pilih Perusahaan —</option>
+              {companyOptions.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} {c.code ? `(${c.code})` : ""}
+                </option>
+              ))}
+            </Select>
+          )}
+
+          <Input
+            label="Nama Lengkap"
+            required
+            value={accountForm.full_name}
+            onChange={(e) => setAccountForm({ ...accountForm, full_name: e.target.value })}
+          />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              label="Email Login"
+              type="email"
+              required
+              value={accountForm.email}
+              onChange={(e) => setAccountForm({ ...accountForm, email: e.target.value })}
+            />
+            <Input
+              label="No. Telepon / WhatsApp"
+              value={accountForm.phone}
+              onChange={(e) => setAccountForm({ ...accountForm, phone: e.target.value })}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              label="Peran (Role)"
+              value={accountForm.role}
+              onChange={(e) =>
+                setAccountForm({
+                  ...accountForm,
+                  role: e.target.value as ManagedPortalUser["role"],
+                })
+              }
+            >
+              <option value="company_admin">Admin Perusahaan</option>
+              <option value="company_staff">Staf Operasional</option>
+              <option value="company_viewer">Viewer (Baca Saja)</option>
+            </Select>
+
+            <Select
+              label="Cakupan Akses Data"
+              value={accountForm.access_scope}
+              onChange={(e) =>
+                setAccountForm({
+                  ...accountForm,
+                  access_scope: e.target.value as "induk_dan_anak" | "perusahaan_saja",
+                })
+              }
+            >
+              <option value="induk_dan_anak">Induk &amp; Semua Anak Perusahaan</option>
+              <option value="perusahaan_saja">Perusahaan Sendiri Saja</option>
+            </Select>
+          </div>
+
+          {accountModalMode === "edit" && (
+            <Select
+              label="Status Akun"
+              value={accountForm.status}
+              onChange={(e) =>
+                setAccountForm({
+                  ...accountForm,
+                  status: e.target.value as ManagedPortalUser["status"],
+                })
+              }
+            >
+              <option value="aktif">Aktif</option>
+              <option value="nonaktif">Nonaktif</option>
+              <option value="diundang">Diundang</option>
+            </Select>
+          )}
+
+          <Input
+            label={
+              accountModalMode === "create"
+                ? "Kata Sandi (min. 6 karakter)"
+                : "Kata Sandi Baru (opsional, min. 6 karakter)"
+            }
+            type="text"
+            required={accountModalMode === "create"}
+            placeholder={
+              accountModalMode === "create"
+                ? "Isi kata sandi yang mudah diingat"
+                : "Kosongkan bila tidak mengganti kata sandi"
+            }
+            value={accountForm.password}
+            onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+          />
+
+          {accountModalMode === "edit" && (
+            <label className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={accountForm.reset_mfa}
+                onChange={(e) =>
+                  setAccountForm({ ...accountForm, reset_mfa: e.target.checked })
+                }
+              />
+              <span>Reset MFA / Google Authenticator akun ini</span>
+            </label>
+          )}
+
+          <div className="flex items-center justify-end gap-2 border-t border-gray-100 pt-3">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setAccountModalMode(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={accountSaving}
+              loadingText="Menyimpan…"
+            >
+              Simpan Akun
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }
