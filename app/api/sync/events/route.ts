@@ -48,11 +48,18 @@ export async function GET(request: Request) {
       request.signal.addEventListener("abort", () => upstreamAbort.abort(), { once: true });
 
       // Sambungkan juga upstream SSE dari Web Database (https://database-bki.vercel.app/api/portal-sync/events)
-      // agar realtime tetap berjalan meskipun localhost berada di balik NAT.
+      // sekaligus meneruskan identitas akun portal agar monitor akun online mencatat status realtime.
       if (hasValidBridge) {
+        const reqUrl = new URL(request.url);
+        const upstreamUrl = new URL(`${databaseApiUrl}/api/portal-sync/events`);
+        for (const key of ["portal_user_id", "email", "company_id", "path"] as const) {
+          const val = reqUrl.searchParams.get(key)?.trim();
+          if (val) upstreamUrl.searchParams.set(key, val);
+        }
+
         void (async () => {
           try {
-            const res = await fetch(`${databaseApiUrl}/api/portal-sync/events`, {
+            const res = await fetch(upstreamUrl.toString(), {
               method: "GET",
               headers: {
                 "X-BKI-Sync-Secret": syncSecret,

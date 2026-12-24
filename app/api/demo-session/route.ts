@@ -8,11 +8,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Sesi pengguna tidak valid." }, { status: 400 });
   }
 
+  const isHttps =
+    request.headers.get("x-forwarded-proto") === "https" ||
+    new URL(request.url).protocol === "https:";
+
   const response = NextResponse.json({ ok: true });
   response.cookies.set(DEMO_SESSION_COOKIE, userId, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isHttps,
     path: "/",
     maxAge: 60 * 30, // 30 menit sesuai batas sesi PRD 6.1
   });

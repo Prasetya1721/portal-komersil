@@ -196,6 +196,7 @@ export function UserStatusBadge({ status }: { status: UserStatus }) {
 export const DOC_CATEGORY_LABELS: Record<DocCategory, string> = {
   SERTIFIKAT: "Sertifikat Final",
   LAPORAN_PEMERIKSAAN: "Laporan Pemeriksaan",
+  PO: "Purchase Order (PO)",
   LAMPIRAN: "Dokumen Pendukung",
   DIUNGGAH_CUSTOMER: "Diunggah Customer",
   LAINNYA: "Lainnya",
@@ -204,11 +205,24 @@ export const DOC_CATEGORY_LABELS: Record<DocCategory, string> = {
 export function DocCategoryBadge({ category }: { category: DocCategory }) {
   const isCert = category === "SERTIFIKAT";
   const isCustomer = category === "DIUNGGAH_CUSTOMER";
+  const isPo = category === "PO";
   return (
     <span
       style={{
-        backgroundColor: isCert ? "#E7F6EC" : isCustomer ? "#E3EEFB" : "#EEF0F3",
-        color: isCert ? "#0F7B3F" : isCustomer ? "#0B4A9E" : "#344054",
+        backgroundColor: isCert
+          ? "#E7F6EC"
+          : isPo
+            ? "#FFF4DB"
+            : isCustomer
+              ? "#E3EEFB"
+              : "#EEF0F3",
+        color: isCert
+          ? "#0F7B3F"
+          : isPo
+            ? "#9A5B00"
+            : isCustomer
+              ? "#0B4A9E"
+              : "#344054",
       }}
       className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap"
     >
@@ -240,6 +254,7 @@ const PO_STATUS_META: Record<
   { label: string; bg: string; fg: string; Icon: React.ComponentType<{ size?: number }> }
 > = {
   MENUNGGU_PO: { label: "Menunggu PO", bg: "#FFF4DB", fg: "#9A5B00", Icon: Clock },
+  PO_DIKIRIM: { label: "PO Dikirim (Verifikasi)", bg: "#E3EEFB", fg: "#0B4A9E", Icon: Send },
   PO_DIUNGGAH: { label: "PO Diunggah", bg: "#E3EEFB", fg: "#0B4A9E", Icon: Send },
   PO_TERVERIFIKASI: {
     label: "PO Terverifikasi",
@@ -247,11 +262,13 @@ const PO_STATUS_META: Record<
     fg: "#0F7B3F",
     Icon: CheckCircle2,
   },
+  PO_DITOLAK: { label: "PO Perlu Revisi", bg: "#FDE8E7", fg: "#B42318", Icon: XCircle },
+  TANPA_PO: { label: "Tanpa PO", bg: "#EEF0F3", fg: "#475467", Icon: Ban },
 };
 
 export function PoStatusBadge({ status }: { status?: PoStatus | null }) {
   const resolved: PoStatus = status ?? "MENUNGGU_PO";
-  const m = PO_STATUS_META[resolved];
+  const m = PO_STATUS_META[resolved] ?? PO_STATUS_META.MENUNGGU_PO;
   const Icon = m.Icon;
   return (
     <span

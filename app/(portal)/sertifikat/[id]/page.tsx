@@ -479,9 +479,17 @@ function SertifikatDetailContent() {
                       {cert.certificate_number}
                     </dd>
                   </div>
+                  {cert.register_no && (
+                    <div>
+                      <dt className="text-xs text-gray-500">Nomor Register</dt>
+                      <dd className="tabular-nums mt-0.5 font-medium text-gray-900">
+                        {cert.register_no}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-xs text-gray-500">Perusahaan Pemilik</dt>
-                    <dd className="mt-0.5 font-medium text-gray-900">{company?.name}</dd>
+                    <dd className="mt-0.5 font-medium text-gray-900">{getCompanyName(cert.company_id)}</dd>
                   </div>
                   <div className="sm:col-span-2">
                     <dt className="text-xs text-gray-500">Objek / Instalasi / Peralatan</dt>
@@ -489,6 +497,12 @@ function SertifikatDetailContent() {
                       {cert.object_description ?? "—"}
                     </dd>
                   </div>
+                  {cert.keterangan && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs text-gray-500">Keterangan Teknis</dt>
+                      <dd className="mt-0.5 font-medium text-gray-900">{cert.keterangan}</dd>
+                    </div>
+                  )}
                   <div className="sm:col-span-2">
                     <dt className="text-xs text-gray-500">Lokasi Objek</dt>
                     <dd className="mt-0.5 font-medium text-gray-900">{cert.location ?? "—"}</dd>

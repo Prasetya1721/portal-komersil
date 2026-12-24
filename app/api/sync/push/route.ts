@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
 import { postWebhookToDatabaseBridge } from "@/lib/sync-bridge-server";
 
+const SUPPORTED_PUSH_EVENTS = new Set([
+  "ping",
+  "submission.created",
+  "submission.updated",
+  "po.submitted",
+  "document.uploaded",
+  "sync.request",
+]);
+
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const event = typeof body?.event === "string" ? body.event.trim() : "";
-  if (!event || !["submission.created", "sync.request"].includes(event)) {
+  if (!event || !SUPPORTED_PUSH_EVENTS.has(event)) {
     return NextResponse.json(
       { error: "Event sinkronisasi tidak didukung." },
       { status: 400 }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, {
+  Suspense,
   createContext,
   useCallback,
   useContext,
@@ -9,7 +10,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import type {
   CertStatus,
   Certificate,
@@ -85,8 +86,16 @@ export interface OrderPoInput {
   orderId: string;
   poNumber: string;
   poDate: string;
+  poAmount?: string;
   file?: File | null;
   note?: string;
+}
+
+export interface LoginResult {
+  ok: boolean;
+  mfaRequired?: boolean;
+  pendingUser?: PortalUser;
+  error?: string;
 }
 
 interface SignedUrlResult {
@@ -175,7 +184,12 @@ interface PortalContextValue {
   notifyToast: (toast: Omit<ToastItem, "id">) => void;
 
   // Auth
-  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  login: (
+    email: string,
+    password: string,
+    options?: { demo?: boolean }
+  ) => Promise<LoginResult>;
+  verifyMfaLogin: (pendingUser: PortalUser, code: string) => Promise<LoginResult>;
   logout: (expired?: boolean) => Promise<void>;
   acceptInvitation: (
     token: string,
@@ -266,6 +280,36 @@ function makeId(prefix: string): string {
   return `${prefix}-${hex}`;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Gagal membaca berkas."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function BridgePresencePathWatcher({
+  enabled,
+  user,
+  onPathChange,
+}: {
+  enabled: boolean;
+  user: PortalUser | null;
+  onPathChange: (user: PortalUser, path: string) => void;
+}) {
+  const pathname = usePathname();
+  useEffect(() => {
+    if (!enabled || !user) return;
+    onPathChange(user, pathname);
+  }, [enabled, onPathChange, pathname, user]);
+  return null;
+}
+
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
 
@@ -293,6 +337,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const activeFormsRef = useRef<number>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
+  const uploadedFilesBase64Ref = useRef<
+    Record<
+      string,
+      { file_name: string; mime: string; content_base64: string; category: "PO" | "DIUNGGAH_CUSTOMER" }
+    >
+  >({});
 
   const notifyToast = useCallback((toast: Omit<ToastItem, "id">) => {
     const id = makeId("toast");
@@ -839,12 +889,22 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     triggerFlash,
   ]);
 
+  const activeSseUser = db?.users.find((u) => u.id === activeUserId && u.status === "aktif");
+  const sseUserId = activeSseUser?.id ?? "";
+  const sseUserEmail = activeSseUser?.email ?? "";
+  const sseCompanyId = activeSseUser?.company_id ?? "";
+
   // Langganan SSE Realtime Web Database Bridge (database-bki.vercel.app)
   useEffect(() => {
     if (!isBridgeMode || !ready) return;
     if (runtimeConfig && !runtimeConfig.realtimeEnabled) return;
 
-    const es = new EventSource("/api/sync/events");
+    const sseUrl = new URL("/api/sync/events", window.location.origin);
+    if (sseUserId) sseUrl.searchParams.set("portal_user_id", sseUserId);
+    if (sseUserEmail) sseUrl.searchParams.set("email", sseUserEmail);
+    if (sseCompanyId) sseUrl.searchParams.set("company_id", sseCompanyId);
+
+    const es = new EventSource(sseUrl.pathname + sseUrl.search);
 
     es.onopen = () => {
       setConnectionState("live");
@@ -900,7 +960,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return () => {
       es.close();
     };
-  }, [isBridgeMode, loadBridgeSnapshot, notifyToast, ready, runtimeConfig, triggerFlash]);
+  }, [
+    isBridgeMode,
+    loadBridgeSnapshot,
+    notifyToast,
+    ready,
+    runtimeConfig,
+    sseCompanyId,
+    sseUserEmail,
+    sseUserId,
+    triggerFlash,
+  ]);
 
   // Langganan Supabase Realtime bila konfigurasi Supabase aktif (PRD 7)
   useEffect(() => {
@@ -1023,8 +1093,64 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return db.users.find((u) => u.id === activeUserId && u.status === "aktif") ?? null;
   }, [db, activeUserId]);
 
+  const sendPresenceUpdate = useCallback(
+    async (
+      action: "login" | "heartbeat" | "logout",
+      userObj: PortalUser | null,
+      pathOverride?: string,
+      detail?: string
+    ) => {
+      if (!isBridgeMode || !userObj) return;
+      const resolvedPath =
+        pathOverride ??
+        (typeof window !== "undefined" ? window.location.pathname : "/dashboard");
+      await fetch("/api/sync/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        keepalive: action === "logout",
+        body: JSON.stringify({
+          action,
+          portal_user_id: userObj.id,
+          email: userObj.email,
+          company_id: userObj.company_id,
+          full_name: userObj.full_name,
+          role: userObj.role,
+          current_path: resolvedPath,
+          detail,
+        }),
+      }).catch(() => undefined);
+    },
+    [isBridgeMode]
+  );
+
+  const handlePresencePathChange = useCallback(
+    (userObj: PortalUser, nextPath: string) => {
+      void sendPresenceUpdate("heartbeat", userObj, nextPath);
+    },
+    [sendPresenceUpdate]
+  );
+
+  // Kirim heartbeat presence berkala ke monitor akun online di database-bki
+  useEffect(() => {
+    if (!isBridgeMode || !ready || !currentUser) return;
+    const timer = window.setInterval(() => {
+      void sendPresenceUpdate("heartbeat", currentUser);
+    }, 25_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [currentUser, isBridgeMode, ready, sendPresenceUpdate]);
+
   const logout = useCallback(
     async (expired = false) => {
+      if (isBridgeMode && currentUser) {
+        await sendPresenceUpdate(
+          "logout",
+          currentUser,
+          undefined,
+          expired ? "Sesi Portal berakhir otomatis (idle timeout)" : "Logout dari Portal Perusahaan"
+        );
+      }
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
         await supabase?.auth.signOut();
@@ -1039,7 +1165,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setSelectedCompanyId("ALL");
       router.push(expired ? "/login?expired=1" : "/login");
     },
-    [isSupabaseMode, router]
+    [currentUser, isBridgeMode, isSupabaseMode, router, sendPresenceUpdate]
   );
 
   // Penguncian otomatis sesi setelah idle timeout (bawaan 30 menit, dapat diatur dev)
@@ -1087,8 +1213,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const subsidiaries = useMemo(() => {
     if (!db || !myCompanyId) return [];
+    if (currentUser?.access_scope === "perusahaan_saja") return [];
     return db.companies.filter((c) => c.parent_company_id === myCompanyId);
-  }, [db, myCompanyId]);
+  }, [currentUser?.access_scope, db, myCompanyId]);
 
   const isParentCompany = subsidiaries.length > 0;
   const canManageSubsidiaries = Boolean(
@@ -1228,11 +1355,69 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [persistSnapshot]
   );
 
-  // ===== Autentikasi dengan Penguncian 15 Menit (PRD 6.1) =====
+  // ===== Autentikasi dengan Penguncian 15 Menit & MFA Bridge (PRD 6.1) =====
+  const finalizeLocalOrBridgeSession = useCallback(
+    async (matchedUser: PortalUser, syncedCompany?: Company | null) => {
+      try {
+        localStorage.setItem(STORAGE_USER_KEY, matchedUser.id);
+      } catch {
+        // ignore
+      }
+
+      await fetch("/api/demo-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: matchedUser.id }),
+      }).catch(() => undefined);
+
+      const loginIso = new Date().toISOString();
+      setActiveUserId(matchedUser.id);
+      setSelectedCompanyId("ALL");
+      persistSnapshot((prev) => {
+        const nextCompanies =
+          syncedCompany && !prev.companies.some((c) => c.id === syncedCompany.id)
+            ? [...prev.companies, syncedCompany]
+            : prev.companies;
+        const hasUser = prev.users.some((u) => u.id === matchedUser.id);
+        const nextUsers = hasUser
+          ? prev.users.map((u) =>
+              u.id === matchedUser.id
+                ? { ...matchedUser, last_login_at: loginIso }
+                : u
+            )
+          : [{ ...matchedUser, last_login_at: loginIso }, ...prev.users];
+
+        return {
+          ...prev,
+          companies: nextCompanies,
+          users: nextUsers,
+          securityLogs: {
+            ...prev.securityLogs,
+            [matchedUser.id]: [
+              {
+                id: makeId("sec"),
+                action: "Login berhasil",
+                detail: `Masuk sebagai ${matchedUser.email}`,
+                at: loginIso,
+              },
+              ...(prev.securityLogs[matchedUser.id] ?? []),
+            ].slice(0, 25),
+          },
+        };
+      });
+    },
+    [persistSnapshot]
+  );
+
   const login = useCallback(
-    async (emailInput: string, passwordInput: string): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      emailInput: string,
+      passwordInput: string,
+      options?: { demo?: boolean }
+    ): Promise<LoginResult> => {
       const email = emailInput.trim().toLowerCase();
-      if (!email || !passwordInput) {
+      const isDemoSwitch = Boolean(options?.demo);
+      if (!email || (!passwordInput && !isDemoSwitch)) {
         return { ok: false, error: "Masukkan email dan kata sandi." };
       }
 
@@ -1254,7 +1439,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      const recordFailure = () => {
+      const recordFailure = (customError?: string) => {
         const attempts =
           currentLock.lockedUntilMs && currentLock.lockedUntilMs <= now
             ? 1
@@ -1269,7 +1454,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         if (lockedUntilMs) {
           return "Terlalu banyak percobaan gagal. Akun dikunci sementara selama 15 menit.";
         }
-        return `Email atau kata sandi tidak sesuai. (${MAX_FAILED_LOGINS - attempts} percobaan tersisa)`;
+        return (
+          customError ??
+          `Email atau kata sandi tidak sesuai. (${MAX_FAILED_LOGINS - attempts} percobaan tersisa)`
+        );
       };
 
       if (isSupabaseMode) {
@@ -1295,11 +1483,59 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         return { ok: true };
       }
 
+      if (isBridgeMode) {
+        const authRes = await fetch("/api/sync/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email,
+            password: passwordInput,
+            demo: isDemoSwitch,
+          }),
+        }).catch(() => null);
+
+        if (authRes) {
+          const authJson = (await authRes.json().catch(() => null)) as {
+            ok?: boolean;
+            mfaRequired?: boolean;
+            user?: PortalUser;
+            company?: Company;
+            error?: string;
+          } | null;
+
+          if (authRes.ok && authJson?.ok && authJson.user) {
+            delete lockMap[email];
+            try {
+              localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+            } catch {
+              // ignore
+            }
+            if (authJson.mfaRequired) {
+              return {
+                ok: false,
+                mfaRequired: true,
+                pendingUser: authJson.user,
+              };
+            }
+            await finalizeLocalOrBridgeSession(authJson.user, authJson.company ?? null);
+            void loadBridgeSnapshot(true);
+            return { ok: true };
+          }
+
+          if (authRes.status !== 502 && authRes.status !== 503) {
+            return {
+              ok: false,
+              error: recordFailure(authJson?.error),
+            };
+          }
+        }
+      }
+
       const snapshot = db ?? buildInitialSeedSnapshot(todayWib);
       const matchedUser = snapshot.users.find((u) => u.email.toLowerCase() === email);
       const expectedPwd = snapshot.passwords[email];
 
-      if (!matchedUser || !expectedPwd || expectedPwd !== passwordInput) {
+      if (!matchedUser || (!isDemoSwitch && (!expectedPwd || expectedPwd !== passwordInput))) {
         return { ok: false, error: recordFailure() };
       }
 
@@ -1319,42 +1555,55 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       delete lockMap[email];
       try {
         localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
-        localStorage.setItem(STORAGE_USER_KEY, matchedUser.id);
       } catch {
         // ignore
       }
-
-      await fetch("/api/demo-session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: matchedUser.id }),
-      }).catch(() => undefined);
-
-      const loginIso = new Date().toISOString();
-      setActiveUserId(matchedUser.id);
-      setSelectedCompanyId("ALL");
-      persistSnapshot((prev) => ({
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === matchedUser.id ? { ...u, last_login_at: loginIso } : u
-        ),
-        securityLogs: {
-          ...prev.securityLogs,
-          [matchedUser.id]: [
-            {
-              id: makeId("sec"),
-              action: "Login berhasil",
-              detail: `Masuk sebagai ${matchedUser.email}`,
-              at: loginIso,
-            },
-            ...(prev.securityLogs[matchedUser.id] ?? []),
-          ].slice(0, 25),
-        },
-      }));
-
+      await finalizeLocalOrBridgeSession(matchedUser);
       return { ok: true };
     },
-    [db, isSupabaseMode, loadSupabaseSnapshot, persistSnapshot, todayWib]
+    [
+      db,
+      finalizeLocalOrBridgeSession,
+      isBridgeMode,
+      isSupabaseMode,
+      loadBridgeSnapshot,
+      loadSupabaseSnapshot,
+      todayWib,
+    ]
+  );
+
+  const verifyMfaLogin = useCallback(
+    async (pendingUser: PortalUser, codeInput: string): Promise<LoginResult> => {
+      const code = codeInput.trim();
+      if (!code) {
+        return { ok: false, mfaRequired: true, pendingUser, error: "Masukkan kode verifikasi MFA." };
+      }
+      const res = await fetch("/api/sync/verify-mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: pendingUser.email,
+          portal_user_id: pendingUser.id,
+          code,
+          current_path: "/dashboard",
+        }),
+      }).catch(() => null);
+
+      const json = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!res || !res.ok || !json?.ok) {
+        return {
+          ok: false,
+          mfaRequired: true,
+          pendingUser,
+          error: json?.error ?? "Kode verifikasi MFA tidak valid.",
+        };
+      }
+
+      await finalizeLocalOrBridgeSession(pendingUser);
+      void loadBridgeSnapshot(true);
+      return { ok: true };
+    },
+    [finalizeLocalOrBridgeSession, loadBridgeSnapshot]
   );
 
   const getInvitationPreview = useCallback(
@@ -1620,8 +1869,23 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      // Gunakan blob asli jika baru diunggah pada sesi ini, atau buat PDF contoh yang valid
-      const cachedUrl = uploadedBlobUrlsRef.current[doc.id];
+      // Gunakan blob asli jika baru diunggah pada sesi ini, atau ambil berkas fisik dari Bridge Web Database
+      let cachedUrl = uploadedBlobUrlsRef.current[doc.id];
+      if (!cachedUrl && isBridgeMode) {
+        try {
+          const bridgeRes = await fetch(`/api/sync/documents/${encodeURIComponent(doc.id)}`, {
+            cache: "no-store",
+          });
+          if (bridgeRes.ok) {
+            const blob = await bridgeRes.blob();
+            cachedUrl = URL.createObjectURL(blob);
+            uploadedBlobUrlsRef.current[doc.id] = cachedUrl;
+          }
+        } catch {
+          // Fallback ke PDF ringkasan jika file fisik belum diunggah di server
+        }
+      }
+
       const cert = db.certificates.find((c) => c.id === doc.certificate_id);
       const certType = cert ? getCertificateType(cert.certificate_type_id) : undefined;
       const url =
@@ -1661,7 +1925,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         },
       };
     },
-    [accessibleIdSet, appendSecurityLog, company?.name, currentUser, db, getCertificateType, isSupabaseMode, persistSnapshot]
+    [accessibleIdSet, appendSecurityLog, company?.name, currentUser, db, getCertificateType, isBridgeMode, isSupabaseMode, persistSnapshot]
   );
 
   // ===== My Company (PRD 6.3 + Anak Perusahaan) =====
@@ -2213,6 +2477,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         return { ok: true, doc: insertedDoc as CertificateDocument };
       } else {
         uploadedBlobUrlsRef.current[docId] = URL.createObjectURL(file);
+        try {
+          const contentBase64 = await fileToBase64(file);
+          uploadedFilesBase64Ref.current[docId] = {
+            file_name: file.name,
+            mime: file.type,
+            content_base64: contentBase64,
+            category: documentKey === "dokumen_po" ? "PO" : "DIUNGGAH_CUSTOMER",
+          };
+        } catch {
+          // Abaikan jika gagal encode base64
+        }
       }
 
       const newDoc: CertificateDocument = {
@@ -2222,7 +2497,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         submission_id: submissionId,
         order_id: null,
         document_key: documentKey,
-        category: "DIUNGGAH_CUSTOMER",
+        category: documentKey === "dokumen_po" ? "PO" : "DIUNGGAH_CUSTOMER",
         file_path: filePath,
         file_name: file.name,
         mime: file.type,
@@ -2303,11 +2578,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (isBridgeMode) {
+        const isRevision = sub.status === "PERLU_PERBAIKAN";
+        const cachedPayloads = attachedDocs
+          .map((d) => ({ doc: d, filePayload: uploadedFilesBase64Ref.current[d.id] }))
+          .filter((item) => Boolean(item.filePayload));
+
+        const primaryDoc = cachedPayloads[0]?.filePayload;
         const pushRes = await fetch("/api/sync/push", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            event: "submission.created",
+            event: isRevision ? "submission.updated" : "submission.created",
             data: {
               id: sub.id,
               number: sub.number,
@@ -2322,13 +2603,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               field_contact_phone: sub.field_contact_phone,
               po_number: poNumberClean,
               po_date: poDateClean,
+              po_notes: syncedFormData.catatan_tambahan ?? null,
               form_data: syncedFormData,
-              documents: attachedDocs.map((d) => ({
-                document_key: d.document_key ?? "lampiran",
-                file_name: d.file_name,
-                mime: d.mime,
-                size_bytes: d.size_bytes,
-              })),
+              document: primaryDoc,
+              portal_user_id: currentUser.id,
+              submitted_by_email: currentUser.email,
               submitted_by_name: currentUser.full_name,
             },
           }),
@@ -2341,6 +2620,29 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               errPayload?.error ??
               "Gagal menyinkronkan pengajuan ke Web Database BKI.",
           };
+        }
+
+        const extraPayloads = isRevision ? cachedPayloads : cachedPayloads.slice(1);
+        for (const extra of extraPayloads) {
+          if (!extra.filePayload) continue;
+          await fetch("/api/sync/push", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              event: "document.uploaded",
+              data: {
+                submission_id: sub.id,
+                company_id: sub.company_id,
+                file_name: extra.filePayload.file_name,
+                mime: extra.filePayload.mime,
+                content_base64: extra.filePayload.content_base64,
+                category: extra.filePayload.category,
+                portal_user_id: currentUser.id,
+                submitted_by_email: currentUser.email,
+                submitted_by_name: currentUser.full_name,
+              },
+            }),
+          }).catch(() => undefined);
         }
       }
 
@@ -2498,22 +2800,38 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (isBridgeMode) {
+        let docPayload:
+          | { file_name: string; mime: string; content_base64: string }
+          | undefined;
+        if (file) {
+          try {
+            docPayload = {
+              file_name: file.name,
+              mime: file.type,
+              content_base64: await fileToBase64(file),
+            };
+          } catch {
+            return { ok: false, error: "Gagal membaca berkas PO untuk dikirim ke Web Database." };
+          }
+        }
+
         const pushRes = await fetch("/api/sync/push", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            event: "sync.request",
+            event: "po.submitted",
             data: {
-              type: "order.po_submitted",
               order_id: targetOrder.id,
               order_number: targetOrder.number,
               submission_id: targetOrder.submission_id,
               company_id: targetOrder.company_id,
               po_number: cleanPoNumber,
               po_date: cleanPoDate,
-              po_status: "PO_DIUNGGAH",
-              po_document_name: file?.name ?? null,
-              note: input.note?.trim() || null,
+              po_amount: input.poAmount?.trim() || null,
+              po_notes: input.note?.trim() || null,
+              document: docPayload,
+              portal_user_id: currentUser.id,
+              submitted_by_email: currentUser.email,
               submitted_by_name: currentUser.full_name,
             },
           }),
@@ -2524,7 +2842,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             ok: false,
             error:
               errPayload?.error ??
-              "Gagal mengirim pembaruan Purchase Order ke Web Database BKI.",
+              "Gagal mengirim Purchase Order ke Web Database BKI.",
           };
         }
       }
@@ -2534,6 +2852,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowIso = new Date().toISOString();
+      const poAmountClean = input.poAmount?.trim() || targetOrder.po_amount || null;
+      const poNotesClean = input.note?.trim() || targetOrder.po_notes || null;
       const poNote =
         input.note?.trim() ||
         `Purchase Order ${cleanPoNumber} (${cleanPoDate})${file ? ` dengan lampiran ${file.name}` : ""} dikirim oleh ${currentUser.full_name}.`;
@@ -2550,7 +2870,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
                     submission_id: targetOrder.submission_id,
                     order_id: targetOrder.id,
                     document_key: "dokumen_po",
-                    category: "DIUNGGAH_CUSTOMER" as const,
+                    category: "PO" as const,
                     file_path: filePath,
                     file_name: file.name,
                     mime: file.type,
@@ -2600,7 +2920,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
                     ...o,
                     po_number: cleanPoNumber,
                     po_date: cleanPoDate,
-                    po_status: "PO_DIUNGGAH" as PoStatus,
+                    po_amount: poAmountClean,
+                    po_notes: poNotesClean,
+                    po_status: "PO_DIKIRIM" as PoStatus,
                     po_document_id: resolvedPoDocId,
                     updated_at: nowIso,
                     version: o.version + 1,
@@ -2650,6 +2972,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         "Kirim PO Order",
         `${targetOrder.number ?? targetOrder.id} · ${cleanPoNumber}`
       );
+      if (isBridgeMode) {
+        void loadBridgeSnapshot(true);
+      }
       return { ok: true };
     },
     [
@@ -2658,6 +2983,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       currentUser,
       isBridgeMode,
       isSupabaseMode,
+      loadBridgeSnapshot,
       loadSupabaseSnapshot,
       orders,
       persistSnapshot,
@@ -3071,14 +3397,25 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const bridgeAccounts = useMemo(() => {
     if (!isBridgeMode || !db) return [];
-    const compMap = new Map(db.companies.map((c) => [c.id, c.name]));
+    const compMap = new Map(db.companies.map((c) => [c.id, c]));
     return db.users
       .filter((u) => u.status === "aktif")
-      .map((u) => ({
-        email: u.email,
-        password: db.passwords[u.email.toLowerCase()] ?? "BkiPortal#2026!",
-        label: `${u.role === "company_admin" ? "Admin" : "Staf"} · ${compMap.get(u.company_id) ?? u.full_name}`,
-      }));
+      .map((u) => {
+        const comp = compMap.get(u.company_id);
+        const roleLabel =
+          u.role === "company_admin"
+            ? "Admin"
+            : u.role === "company_viewer"
+              ? "Viewer"
+              : "Staf";
+        const tierLabel =
+          u.parent_company_id || comp?.parent_company_id ? "Anak" : "Induk";
+        return {
+          email: u.email,
+          password: db.passwords[u.email.toLowerCase()] ?? "bki12345",
+          label: `${roleLabel} (${tierLabel}) · ${comp?.name ?? u.full_name}`,
+        };
+      });
   }, [db, isBridgeMode]);
 
   const value = useMemo<PortalContextValue>(
@@ -3123,6 +3460,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setFormEditing,
       notifyToast,
       login,
+      verifyMfaLogin,
       logout,
       acceptInvitation,
       getInvitationPreview,
@@ -3191,6 +3529,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setFormEditing,
       notifyToast,
       login,
+      verifyMfaLogin,
       logout,
       acceptInvitation,
       getInvitationPreview,
@@ -3224,6 +3563,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <PortalContext.Provider value={value}>
+      <Suspense fallback={null}>
+        <BridgePresencePathWatcher
+          enabled={Boolean(isBridgeMode && ready)}
+          user={currentUser}
+          onPathChange={handlePresencePathChange}
+        />
+      </Suspense>
       {children}
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </PortalContext.Provider>

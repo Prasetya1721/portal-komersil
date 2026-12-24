@@ -15,6 +15,7 @@ export type ReminderStatus = "ANTRI" | "TERKIRIM" | "GAGAL" | "DIBATALKAN" | "DI
 export type DocCategory =
   | "SERTIFIKAT"
   | "LAPORAN_PEMERIKSAAN"
+  | "PO"
   | "LAMPIRAN"
   | "DIUNGGAH_CUSTOMER"
   | "LAINNYA";
@@ -36,7 +37,15 @@ export type OrderStatus =
   | "SELESAI"
   | "DIBATALKAN";
 
-export type PoStatus = "MENUNGGU_PO" | "PO_DIUNGGAH" | "PO_TERVERIFIKASI";
+export type PoStatus =
+  | "MENUNGGU_PO"
+  | "PO_DIKIRIM"
+  | "PO_DIUNGGAH"
+  | "PO_TERVERIFIKASI"
+  | "PO_DITOLAK"
+  | "TANPA_PO";
+
+export type PortalAccessScope = "induk_dan_anak" | "perusahaan_saja";
 
 export type NotifType =
   | "REMINDER"
@@ -85,6 +94,9 @@ export interface Company {
 export interface PortalUser {
   id: string;
   company_id: string;
+  parent_company_id?: string | null;
+  access_scope?: PortalAccessScope;
+  controlled_by_parent?: boolean;
   full_name: string;
   email: string;
   phone: string | null;
@@ -140,8 +152,10 @@ export interface Certificate {
   id: string;
   company_id: string;
   certificate_type_id: string;
+  register_no?: string | null;
   certificate_number: string;
   object_description: string | null;
+  keterangan?: string | null;
   location: string | null;
   issue_date: string;
   valid_until: string;
@@ -206,10 +220,12 @@ export interface Submission {
   field_contact_phone: string | null;
   po_number?: string | null;
   po_date?: string | null;
+  po_notes?: string | null;
   form_data: Record<string, string>;
   review_note: string | null;
   submitted_at: string | null;
   submitted_by: string | null;
+  submitted_by_name?: string | null;
   reviewed_at: string | null;
   created_at: string;
   updated_at: string;
@@ -225,7 +241,11 @@ export interface Order {
   status: OrderStatus;
   po_number?: string | null;
   po_date?: string | null;
+  po_amount?: string | null;
   po_status?: PoStatus;
+  po_verified_at?: string | null;
+  po_verified_by?: string | null;
+  po_notes?: string | null;
   po_document_id?: string | null;
   assigned_surveyor_name: string | null;
   account_officer_id: string | null;

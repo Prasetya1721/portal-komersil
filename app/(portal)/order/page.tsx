@@ -62,6 +62,7 @@ export default function MyOrderPage() {
   const [poDialogOrder, setPoDialogOrder] = useState<Order | null>(null);
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
+  const [poAmount, setPoAmount] = useState("");
   const [poFile, setPoFile] = useState<File | null>(null);
   const [poNote, setPoNote] = useState("");
   const [poError, setPoError] = useState("");
@@ -73,6 +74,7 @@ export default function MyOrderPage() {
     setPoDialogOrder(ord);
     setPoNumber(ord.po_number ?? sub?.po_number ?? sub?.form_data?.nomor_po ?? "");
     setPoDate(ord.po_date ?? sub?.po_date ?? sub?.form_data?.tanggal_po ?? todayWib);
+    setPoAmount(ord.po_amount ?? "");
     setPoFile(null);
     setPoNote("");
     setPoError("");
@@ -87,6 +89,7 @@ export default function MyOrderPage() {
       orderId: poDialogOrder.id,
       poNumber,
       poDate,
+      poAmount,
       file: poFile,
       note: poNote,
     });
@@ -166,15 +169,17 @@ export default function MyOrderPage() {
             const poDoc = documents.find(
               (d) =>
                 (ord.po_document_id && d.id === ord.po_document_id) ||
-                (d.order_id === ord.id && d.document_key === "dokumen_po") ||
-                (d.submission_id === ord.submission_id && d.document_key === "dokumen_po")
+                ((d.order_id === ord.id || d.submission_id === ord.submission_id) &&
+                  (d.category === "PO" ||
+                    d.document_key === "dokumen_po" ||
+                    /po|purchase/i.test(d.file_name)))
             );
             const resolvedPoStatus =
               ord.po_status ??
               (ord.status !== "DITERIMA"
                 ? "PO_TERVERIFIKASI"
                 : resolvedPoNumber || poDoc
-                  ? "PO_DIUNGGAH"
+                  ? "PO_DIKIRIM"
                   : "MENUNGGU_PO");
             const stageIdx = ORDER_STAGES.findIndex((s) => s.key === ord.status);
 
@@ -188,7 +193,10 @@ export default function MyOrderPage() {
               {
                 key: "PO",
                 label: "Konfirmasi PO",
-                completed: resolvedPoStatus === "PO_TERVERIFIKASI" || ord.status !== "DITERIMA",
+                completed:
+                  resolvedPoStatus === "PO_TERVERIFIKASI" ||
+                  resolvedPoStatus === "TANPA_PO" ||
+                  ord.status !== "DITERIMA",
                 current: ord.status === "DITERIMA",
               },
               ...ORDER_STAGES.slice(1).map((st, offset) => {
@@ -235,14 +243,24 @@ export default function MyOrderPage() {
                     {!isViewer &&
                       ord.status !== "SELESAI" &&
                       ord.status !== "DIBATALKAN" &&
-                      resolvedPoStatus !== "PO_TERVERIFIKASI" && (
+                      resolvedPoStatus !== "PO_TERVERIFIKASI" &&
+                      resolvedPoStatus !== "TANPA_PO" && (
                         <Button
-                          variant={resolvedPoStatus === "MENUNGGU_PO" ? "primary" : "secondary"}
+                          variant={
+                            resolvedPoStatus === "MENUNGGU_PO" ||
+                            resolvedPoStatus === "PO_DITOLAK"
+                              ? "primary"
+                              : "secondary"
+                          }
                           size="sm"
                           leftIcon={<ReceiptText size={14} />}
                           onClick={() => openPoModal(ord)}
                         >
-                          {resolvedPoNumber ? "Perbarui PO" : "Kirim / Unggah PO"}
+                          {resolvedPoStatus === "PO_DITOLAK"
+                            ? "Revisi & Kirim Ulang PO"
+                            : resolvedPoNumber
+                              ? "Perbarui PO"
+                              : "Kirim / Unggah PO"}
                         </Button>
                       )}
                     {!isSupabaseMode &&
@@ -313,9 +331,11 @@ export default function MyOrderPage() {
                   <div
                     className={cn(
                       "flex flex-col gap-3 rounded-[var(--radius-md)] border p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between",
-                      resolvedPoStatus === "MENUNGGU_PO"
-                        ? "border-amber-300 bg-[var(--warning-bg)]/60"
-                        : "border-gray-200 bg-white"
+                      resolvedPoStatus === "PO_DITOLAK"
+                        ? "border-red-300 bg-[var(--danger-bg)]/60"
+                        : resolvedPoStatus === "MENUNGGU_PO"
+                          ? "border-amber-300 bg-[var(--warning-bg)]/60"
+                          : "border-gray-200 bg-white"
                     )}
                   >
                     <div className="space-y-1">
@@ -327,11 +347,20 @@ export default function MyOrderPage() {
                       <p className="tabular-nums text-gray-700">
                         Nomor PO: <strong>{resolvedPoNumber ?? "Belum diisi"}</strong>
                         {resolvedPoDate ? ` · Tanggal ${formatDateId(resolvedPoDate)}` : ""}
+                        {ord.po_amount ? ` · Nilai ${ord.po_amount}` : ""}
                         {poDoc ? ` · Lampiran: ${poDoc.file_name}` : ""}
                       </p>
+                      {ord.po_notes && (
+                        <p className="text-gray-600">Catatan PO: {ord.po_notes}</p>
+                      )}
                       {resolvedPoStatus === "MENUNGGU_PO" && (
                         <p className="text-[var(--warning)]">
                           Pengajuan telah disetujui menjadi Order. Silakan kirim nomor dan dokumen PO agar penjadwalan inspeksi dapat diproses.
+                        </p>
+                      )}
+                      {resolvedPoStatus === "PO_DITOLAK" && (
+                        <p className="text-[var(--danger)]">
+                          PO sebelumnya memerlukan revisi. Silakan periksa catatan dan kirim ulang PO yang diperbarui.
                         </p>
                       )}
                     </div>
@@ -350,14 +379,24 @@ export default function MyOrderPage() {
                       {!isViewer &&
                         ord.status !== "SELESAI" &&
                         ord.status !== "DIBATALKAN" &&
-                        resolvedPoStatus !== "PO_TERVERIFIKASI" && (
+                        resolvedPoStatus !== "PO_TERVERIFIKASI" &&
+                        resolvedPoStatus !== "TANPA_PO" && (
                           <Button
-                            variant={resolvedPoStatus === "MENUNGGU_PO" ? "primary" : "secondary"}
+                            variant={
+                              resolvedPoStatus === "MENUNGGU_PO" ||
+                              resolvedPoStatus === "PO_DITOLAK"
+                                ? "primary"
+                                : "secondary"
+                            }
                             size="sm"
                             leftIcon={<FileUp size={14} />}
                             onClick={() => openPoModal(ord)}
                           >
-                            {resolvedPoNumber ? "Ubah / Unggah PO" : "Lengkapi PO"}
+                            {resolvedPoStatus === "PO_DITOLAK"
+                              ? "Kirim Ulang PO"
+                              : resolvedPoNumber
+                                ? "Ubah / Unggah PO"
+                                : "Lengkapi PO"}
                           </Button>
                         )}
                     </div>
@@ -470,6 +509,13 @@ export default function MyOrderPage() {
             required
             value={poDate}
             onChange={(e) => setPoDate(e.target.value)}
+          />
+
+          <Input
+            label="Nilai / Estimasi Nilai PO (Opsional)"
+            placeholder="Mis. Rp 18.500.000"
+            value={poAmount}
+            onChange={(e) => setPoAmount(e.target.value)}
           />
 
           <div>

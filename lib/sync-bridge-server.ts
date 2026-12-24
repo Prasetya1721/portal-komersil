@@ -6,6 +6,7 @@ import type {
   Company,
   Order,
   OrderStatusHistoryEntry,
+  PortalAccessScope,
   PortalNotification,
   PortalReminderLog,
   PortalUser,
@@ -28,6 +29,69 @@ interface UpstreamSnapshotPayload {
   order_status_history?: OrderStatusHistoryEntry[];
   notifications?: PortalNotification[];
   reminders?: PortalReminderLog[];
+  portal_users?: Array<Record<string, unknown>>;
+  portal_invitations?: Array<Record<string, unknown>>;
+}
+
+async function postBridgeJson(
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 8000,
+  extraHeaders?: Record<string, string>
+): Promise<{
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  payload?: Record<string, unknown>;
+  error?: string;
+}> {
+  const { databaseApiUrl, syncSecret, hasValidBridge } = getEffectiveBridgeCredentials();
+  if (!hasValidBridge) {
+    return {
+      ok: false,
+      status: 400,
+      latencyMs: 0,
+      error: "Koneksi Web Database Bridge belum dikonfigurasi.",
+    };
+  }
+
+  const bodyStr = JSON.stringify(payload);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${databaseApiUrl}${endpointPath}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-BKI-Sync-Secret": syncSecret,
+        "X-BKI-Signature": signSyncPayload(syncSecret, bodyStr),
+        ...extraHeaders,
+      },
+      body: bodyStr,
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const latencyMs = Date.now() - started;
+    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        payload: json ?? undefined,
+        error:
+          typeof json?.error === "string" ? json.error : `HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, status: res.status, latencyMs, payload: json ?? {} };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Gagal menghubungi Web Database.",
+    };
+  }
 }
 
 export async function fetchDatabaseSnapshotFromBridge(params?: {
@@ -113,19 +177,63 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
       version: Number(c.version ?? 1),
     }));
 
-    // Derive PortalUser accounts from synced companies (PIC & Backup PIC) so customer login
-    // works out-of-the-box with companies from database-bki.vercel.app
-    const derivedUsers: PortalUser[] = [];
+    // Sinkronkan portal_users resmi dari database-bki, dengan fallback akun PIC perusahaan
+    // untuk perusahaan yang belum memiliki baris portal_users eksplisit.
+    const mappedUsers: PortalUser[] = [];
     const passwords: Record<string, string> = {};
     const seenEmails = new Set<string>();
+    const companiesWithExplicitUsers = new Set<string>();
+
+    for (const pu of raw.portal_users ?? []) {
+      const email = String(pu.email ?? "").trim().toLowerCase();
+      const companyId = String(pu.company_id ?? "");
+      if (!email || !companyId || seenEmails.has(email)) continue;
+      seenEmails.add(email);
+      companiesWithExplicitUsers.add(companyId);
+
+      const companyRecord = companies.find((c) => c.id === companyId);
+      const parentId =
+        (pu.parent_company_id as string | null | undefined) ??
+        companyRecord?.parent_company_id ??
+        null;
+      const accessScope =
+        (pu.access_scope as PortalAccessScope | undefined) ??
+        (parentId ? "perusahaan_saja" : "induk_dan_anak");
+
+      mappedUsers.push({
+        id: String(pu.id),
+        company_id: companyId,
+        parent_company_id: parentId,
+        access_scope: accessScope,
+        controlled_by_parent:
+          typeof pu.controlled_by_parent === "boolean"
+            ? pu.controlled_by_parent
+            : Boolean(parentId),
+        full_name: String(pu.full_name ?? email),
+        email,
+        phone: (pu.phone as string | null) ?? null,
+        role: (pu.role as PortalUser["role"]) ?? "company_staff",
+        status: (pu.status as PortalUser["status"]) ?? "aktif",
+        last_login_at: (pu.last_login_at as string | null) ?? null,
+        mfa_enabled: Boolean(pu.mfa_enabled),
+        created_at: String(pu.created_at ?? raw.server_time),
+        updated_at: String(pu.updated_at ?? raw.server_time),
+        version: Number(pu.version ?? 1),
+      });
+      passwords[email] = "bki12345";
+    }
 
     for (const co of companies) {
+      if (companiesWithExplicitUsers.has(co.id)) continue;
       if (co.pic_email && !seenEmails.has(co.pic_email.toLowerCase())) {
         const email = co.pic_email.toLowerCase();
         seenEmails.add(email);
-        derivedUsers.push({
+        mappedUsers.push({
           id: `bridge-admin-${co.id}`,
           company_id: co.id,
+          parent_company_id: co.parent_company_id ?? null,
+          access_scope: co.parent_company_id ? "perusahaan_saja" : "induk_dan_anak",
+          controlled_by_parent: Boolean(co.parent_company_id),
           full_name: co.pic_name || `Admin ${co.name}`,
           email,
           phone: co.pic_whatsapp,
@@ -137,14 +245,17 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
           updated_at: co.updated_at,
           version: 1,
         });
-        passwords[email] = "BkiPortal#2026!";
+        passwords[email] = "bki12345";
       }
       if (co.backup_pic_email && !seenEmails.has(co.backup_pic_email.toLowerCase())) {
         const email = co.backup_pic_email.toLowerCase();
         seenEmails.add(email);
-        derivedUsers.push({
+        mappedUsers.push({
           id: `bridge-staff-${co.id}`,
           company_id: co.id,
+          parent_company_id: co.parent_company_id ?? null,
+          access_scope: co.parent_company_id ? "perusahaan_saja" : "induk_dan_anak",
+          controlled_by_parent: Boolean(co.parent_company_id),
           full_name: co.backup_pic_name || `Staf ${co.name}`,
           email,
           phone: co.backup_pic_whatsapp,
@@ -156,9 +267,21 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
           updated_at: co.updated_at,
           version: 1,
         });
-        passwords[email] = "BkiPortal#2026!";
+        passwords[email] = "bki12345";
       }
     }
+
+    const mappedInvitations: LocalDatabaseSnapshot["invitations"] = (
+      raw.portal_invitations ?? []
+    ).map((inv) => ({
+      token: String(inv.token_preview ?? inv.id ?? ""),
+      email: String(inv.email ?? ""),
+      company_id: String(inv.company_id ?? ""),
+      full_name: String(inv.email ?? "Pengguna Diundang"),
+      role: (inv.role as PortalUser["role"]) ?? "company_staff",
+      expires_at: String(inv.expires_at ?? raw.server_time),
+      accepted_at: (inv.accepted_at as string | null) ?? null,
+    }));
 
     const submissions: Submission[] = (raw.submissions ?? []).map((s) => {
       const formData =
@@ -186,10 +309,15 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
         field_contact_phone: (s.field_contact_phone as string | null) ?? null,
         po_number: poNumber,
         po_date: poDate,
+        po_notes: (s.po_notes as string | null) ?? null,
         form_data: formData,
         review_note: (s.review_note as string | null) ?? null,
         submitted_at: (s.submitted_at as string | null) ?? null,
-        submitted_by: (s.submitted_by as string | null) ?? null,
+        submitted_by:
+          (s.submitted_by as string | null) ??
+          (s.submitted_by_name as string | null) ??
+          null,
+        submitted_by_name: (s.submitted_by_name as string | null) ?? null,
         reviewed_at: (s.reviewed_at as string | null) ?? null,
         created_at: String(s.created_at ?? raw.server_time),
         updated_at: String(s.updated_at ?? raw.server_time),
@@ -214,7 +342,9 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
       const poDoc = docsList.find(
         (d) =>
           (d.order_id === String(o.id) || d.submission_id === subId) &&
-          (d.document_key === "dokumen_po" || /po|purchase/i.test(d.file_name))
+          (d.category === "PO" ||
+            d.document_key === "dokumen_po" ||
+            /po|purchase/i.test(d.file_name))
       );
       const explicitPoStatus = o.po_status as Order["po_status"] | undefined;
       const derivedPoStatus: NonNullable<Order["po_status"]> =
@@ -223,11 +353,9 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
         o.status === "PENERBITAN" ||
         o.status === "PEMERIKSAAN" ||
         o.status === "PENJADWALAN"
-          ? poNumber || poDoc
-            ? "PO_TERVERIFIKASI"
-            : "PO_TERVERIFIKASI"
+          ? "PO_TERVERIFIKASI"
           : poNumber || poDoc
-            ? "PO_DIUNGGAH"
+            ? "PO_DIKIRIM"
             : "MENUNGGU_PO");
 
       return {
@@ -239,9 +367,15 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
         status: (o.status as Order["status"]) ?? "DITERIMA",
         po_number: poNumber,
         po_date: poDate,
+        po_amount: (o.po_amount as string | null) ?? null,
         po_status: derivedPoStatus,
+        po_verified_at: (o.po_verified_at as string | null) ?? null,
+        po_verified_by: (o.po_verified_by as string | null) ?? null,
+        po_notes: (o.po_notes as string | null) ?? null,
         po_document_id: (o.po_document_id as string | null) ?? poDoc?.id ?? null,
-        assigned_surveyor_name: (o.assigned_surveyor_name as string | null) ?? null,
+        assigned_surveyor_name:
+          (o.assigned_surveyor_name as string | null) ??
+          (o.assigned_surveyor_id ? "Inspektur Ditugaskan BKI" : null),
         account_officer_id: (o.account_officer_id as string | null) ?? null,
         scheduled_at: (o.scheduled_at as string | null) ?? null,
         resulting_certificate_id: (o.resulting_certificate_id as string | null) ?? null,
@@ -254,7 +388,7 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
 
     const snapshot: LocalDatabaseSnapshot = {
       companies,
-      users: derivedUsers,
+      users: mappedUsers,
       certificateTypes: (raw.certificate_types ?? []).map((t) => ({
         ...t,
         required_documents: Array.isArray(t.required_documents) ? t.required_documents : [],
@@ -270,7 +404,7 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
       changeRequests: [],
       securityLogs: {},
       passwords,
-      invitations: [],
+      invitations: mappedInvitations,
     };
 
     return {
@@ -280,6 +414,7 @@ export async function fetchDatabaseSnapshotFromBridge(params?: {
       latencyMs,
       counts: {
         companies: snapshot.companies.length,
+        portalUsers: snapshot.users.length,
         certificateTypes: snapshot.certificateTypes.length,
         certificates: snapshot.certificates.length,
         documents: snapshot.documents.length,
@@ -303,57 +438,85 @@ export async function postWebhookToDatabaseBridge(
   eventType: string,
   data?: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number; latencyMs: number; payload?: unknown; error?: string }> {
+  const eventId = crypto.randomUUID();
+  return postBridgeJson(
+    "/api/portal-sync/webhook",
+    {
+      event_id: eventId,
+      event: eventType,
+      data: data ?? {},
+      at: new Date().toISOString(),
+      source: "certtrack-portal",
+      ping: eventType === "ping",
+    },
+    12000,
+    { "X-BKI-Event-Id": eventId }
+  );
+}
+
+export async function authenticatePortalViaBridge(payload: {
+  email: string;
+  password?: string;
+  demo?: boolean;
+}) {
+  return postBridgeJson("/api/portal-sync/authenticate", payload, 8000);
+}
+
+export async function verifyPortalMfaViaBridge(payload: {
+  email?: string;
+  portal_user_id?: string;
+  code: string;
+  current_path?: string;
+}) {
+  return postBridgeJson("/api/portal-sync/verify-mfa", payload, 8000);
+}
+
+export async function sendPortalPresenceViaBridge(payload: Record<string, unknown>) {
+  return postBridgeJson("/api/portal-sync/presence", payload, 6000);
+}
+
+export async function fetchDocumentFromBridge(docId: string): Promise<
+  | {
+      ok: true;
+      buffer: ArrayBuffer;
+      contentType: string;
+      contentDisposition: string;
+    }
+  | { ok: false; status: number; error: string }
+> {
   const { databaseApiUrl, syncSecret, hasValidBridge } = getEffectiveBridgeCredentials();
   if (!hasValidBridge) {
-    return {
-      ok: false,
-      status: 400,
-      latencyMs: 0,
-      error: "Web Database Bridge belum dikonfigurasi.",
-    };
+    return { ok: false, status: 400, error: "Web Database Bridge belum dikonfigurasi." };
   }
-
-  const eventId = crypto.randomUUID();
-  const bodyStr = JSON.stringify({
-    event_id: eventId,
-    event: eventType,
-    data: data ?? {},
-    at: new Date().toISOString(),
-    source: "certtrack-portal",
-    ping: eventType === "ping",
-  });
-
-  const started = Date.now();
   try {
-    const res = await fetch(`${databaseApiUrl}/api/portal-sync/webhook`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-BKI-Event-Id": eventId,
-        "X-BKI-Sync-Secret": syncSecret,
-        "X-BKI-Signature": signSyncPayload(syncSecret, bodyStr),
-      },
-      body: bodyStr,
-      signal: AbortSignal.timeout(8000),
-    });
-
-    const latencyMs = Date.now() - started;
-    const json = await res.json().catch(() => null);
+    const res = await fetch(
+      `${databaseApiUrl}/api/portal-sync/documents/${encodeURIComponent(docId)}`,
+      {
+        headers: { "X-BKI-Sync-Secret": syncSecret },
+        cache: "no-store",
+        signal: AbortSignal.timeout(12000),
+      }
+    );
     if (!res.ok) {
+      const json = await res.json().catch(() => null);
       return {
         ok: false,
         status: res.status,
-        latencyMs,
         error: json?.error ?? `HTTP ${res.status}`,
       };
     }
-    return { ok: true, status: res.status, latencyMs, payload: json };
+    return {
+      ok: true,
+      buffer: await res.arrayBuffer(),
+      contentType: res.headers.get("content-type") || "application/pdf",
+      contentDisposition:
+        res.headers.get("content-disposition") || `inline; filename="dokumen-${docId}.pdf"`,
+    };
   } catch (err) {
     return {
       ok: false,
       status: 502,
-      latencyMs: Date.now() - started,
-      error: err instanceof Error ? err.message : "Gagal mengirim webhook ke Web Database.",
+      error: err instanceof Error ? err.message : "Gagal mengunduh dokumen dari Web Database.",
     };
   }
 }

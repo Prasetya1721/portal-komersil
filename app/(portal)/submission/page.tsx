@@ -1328,11 +1328,13 @@ function SubmissionContent() {
             const hasPoAttached = documents.some(
               (d) =>
                 (d.submission_id === sub.id || (linkedOrder && d.order_id === linkedOrder.id)) &&
-                (d.document_key === "dokumen_po" || /po|purchase/i.test(d.file_name))
+                (d.category === "PO" ||
+                  d.document_key === "dokumen_po" ||
+                  /po|purchase/i.test(d.file_name))
             );
             const derivedPoStatus =
               linkedOrder?.po_status ??
-              (poNumberDisplay || hasPoAttached ? "PO_DIUNGGAH" : "MENUNGGU_PO");
+              (poNumberDisplay || hasPoAttached ? "PO_DIKIRIM" : "MENUNGGU_PO");
             const canEdit =
               !isViewer && (sub.status === "DRAF" || sub.status === "PERLU_PERBAIKAN");
 
