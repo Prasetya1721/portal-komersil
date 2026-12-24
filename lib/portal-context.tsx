@@ -1466,21 +1466,21 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const currentLock = lockMap[email] ?? { attempts: 0, lockedUntilMs: null };
       const now = Date.now();
       if (currentLock.lockedUntilMs && currentLock.lockedUntilMs > now) {
-        // Jika tersisa lock lama (> 30 detik dari versi sebelumnya), pangkas otomatis ke batas baru
+        // Jika tersisa lock lama (> 30 detik dari versi 15 menit sebelumnya), bersihkan otomatis agar user tidak terblokir
         if (currentLock.lockedUntilMs - now > LOCKOUT_DURATION_MS) {
-          currentLock.lockedUntilMs = now + LOCKOUT_DURATION_MS;
-          lockMap[email] = currentLock;
+          delete lockMap[email];
           try {
             localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
           } catch {
             // ignore
           }
+        } else {
+          const secsLeft = Math.max(1, Math.ceil((currentLock.lockedUntilMs - now) / 1000));
+          return {
+            ok: false,
+            error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${secsLeft} detik.`,
+          };
         }
-        const secsLeft = Math.max(1, Math.ceil((currentLock.lockedUntilMs - now) / 1000));
-        return {
-          ok: false,
-          error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${secsLeft} detik.`,
-        };
       }
 
       const recordFailure = (customError?: string) => {
@@ -1565,10 +1565,22 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             setSelectedCompanyId("ALL");
             return { ok: true };
           }
-          return { ok: false, error: recordFailure(unifiedJson?.error) };
+          // Hanya percobaan kredensial tidak valid (401) yang dihitung ke lockout
+          if (unifiedRes.status === 401) {
+            return { ok: false, error: recordFailure(unifiedJson?.error) };
+          }
+          return {
+            ok: false,
+            error:
+              unifiedJson?.error ??
+              "Gagal memverifikasi akun pada server Supabase Portal.",
+          };
         }
 
-        return { ok: false, error: recordFailure() };
+        return {
+          ok: false,
+          error: "Gagal menghubungi endpoint autentikasi Supabase Portal.",
+        };
       }
 
       if (isBridgeMode) {
@@ -1582,52 +1594,69 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           }),
         }).catch(() => null);
 
-        if (authRes) {
-          const authJson = (await authRes.json().catch(() => null)) as {
-            ok?: boolean;
-            mfaRequired?: boolean;
-            user?: PortalUser;
-            company?: Company;
-            error?: string;
-          } | null;
+        if (!authRes) {
+          return {
+            ok: false,
+            error: "Tidak dapat menghubungi server Web Database Bridge.",
+          };
+        }
 
-          if (authRes.ok && authJson?.ok && authJson.user) {
-            delete lockMap[email];
-            try {
-              localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
-            } catch {
-              // ignore
-            }
-            if (authJson.mfaRequired) {
-              return {
-                ok: false,
-                mfaRequired: true,
-                pendingUser: authJson.user,
-              };
-            }
-            await finalizeLocalOrBridgeSession(authJson.user, authJson.company ?? null);
-            void loadBridgeSnapshot(true);
-            return { ok: true };
+        const authJson = (await authRes.json().catch(() => null)) as {
+          ok?: boolean;
+          mfaRequired?: boolean;
+          user?: PortalUser;
+          company?: Company;
+          error?: string;
+        } | null;
+
+        if (authRes.ok && authJson?.ok && authJson.user) {
+          delete lockMap[email];
+          try {
+            localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+          } catch {
+            // ignore
           }
-
-          if (authRes.status !== 502 && authRes.status !== 503) {
-            const errMsg = authJson?.error ?? "";
-            const isBridgeAuthMismatch =
-              errMsg.toLowerCase().includes("unauthorized portal auth request") ||
-              errMsg.toLowerCase().includes("unauthorized snapshot request") ||
-              authRes.status >= 500;
-            if (isBridgeAuthMismatch) {
-              return { ok: false, error: errMsg || "Gagal memverifikasi Bridge server." };
-            }
+          if (authJson.mfaRequired) {
             return {
               ok: false,
-              error: recordFailure(errMsg || undefined),
+              mfaRequired: true,
+              pendingUser: authJson.user,
             };
           }
+          await finalizeLocalOrBridgeSession(authJson.user, authJson.company ?? null);
+          void loadBridgeSnapshot(true);
+          return { ok: true };
         }
+
+        const errMsg = authJson?.error ?? "";
+        const isBridgeOrConfigError =
+          authRes.status === 400 ||
+          authRes.status === 403 ||
+          authRes.status >= 500 ||
+          errMsg.toLowerCase().includes("unauthorized portal auth request") ||
+          errMsg.toLowerCase().includes("unauthorized snapshot request");
+
+        if (isBridgeOrConfigError) {
+          return {
+            ok: false,
+            error: errMsg || "Gagal memverifikasi autentikasi melalui Bridge server.",
+          };
+        }
+
+        return {
+          ok: false,
+          error: recordFailure(errMsg || undefined),
+        };
       }
 
       const snapshot = db ?? buildInitialSeedSnapshot(todayWib);
+      if (snapshot.users.length === 0 && Object.keys(snapshot.passwords).length === 0) {
+        return {
+          ok: false,
+          error:
+            "Belum ada data pengguna pada portal. Hubungkan Supabase / Bridge Database dan buat akun melalui Konsol Dev.",
+        };
+      }
       const matchedUser = snapshot.users.find((u) => u.email.toLowerCase() === email);
       const expectedPwd = snapshot.passwords[email];
 

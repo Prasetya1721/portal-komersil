@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
-import { getEffectiveBridgeCredentials } from "@/lib/runtime-config";
+import {
+  getEffectiveBridgeCredentials,
+  hydrateDevRuntimeConfigFromSupabase,
+} from "@/lib/runtime-config";
 import { publishPortalSyncEvent, verifySyncAuth } from "@/lib/sync-events-bus";
 
 export async function POST(request: Request) {
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const rawBody = await request.text();
   const { syncSecret } = getEffectiveBridgeCredentials();
 

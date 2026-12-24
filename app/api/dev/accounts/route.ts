@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireDevApiSession } from "@/lib/dev-session-server";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import {
   getUnifiedSupabaseAdminClient,
   hashPortalPassword,
@@ -10,6 +11,7 @@ import { fetchDatabaseSnapshotFromBridge } from "@/lib/sync-bridge-server";
 export async function GET() {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const client = getUnifiedSupabaseAdminClient();
   if (client) {
@@ -77,6 +79,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const client = getUnifiedSupabaseAdminClient();
   if (!client) {
@@ -162,6 +165,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const client = getUnifiedSupabaseAdminClient();
   if (!client) {
@@ -242,6 +246,7 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const client = getUnifiedSupabaseAdminClient();
   if (!client) {

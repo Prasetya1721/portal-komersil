@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { requireDevApiSession } from "@/lib/dev-session-server";
 import {
   getEffectiveSupabaseCredentials,
+  hydrateDevRuntimeConfigFromSupabase,
   isValidSupabasePair,
 } from "@/lib/runtime-config";
 
@@ -21,6 +22,7 @@ function createAdminOrAnonClient() {
 export async function GET() {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const conn = createAdminOrAnonClient();
   if (!conn) {

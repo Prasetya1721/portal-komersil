@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { requireDevApiSession } from "@/lib/dev-session-server";
 import {
   getEffectiveSupabaseCredentials,
+  hydrateDevRuntimeConfigFromSupabase,
   isValidSupabasePair,
 } from "@/lib/runtime-config";
 
@@ -28,6 +29,7 @@ const PORTAL_TABLES = [
 export async function POST(request: Request) {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const body = await request.json().catch(() => ({}));
   const effective = getEffectiveSupabaseCredentials();

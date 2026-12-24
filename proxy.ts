@@ -68,15 +68,7 @@ export async function proxy(request: NextRequest) {
   const hasDevSession = devSession.valid;
 
   let runtimeDevCfg = readDevRuntimeConfig();
-  const isKnownNonStealthRoute =
-    pathname === "/" ||
-    pathname.startsWith("/api/") ||
-    pathname.startsWith("/_next") ||
-    PUBLIC_AUTH_PATHS.some((p) => pathname.startsWith(p)) ||
-    ["/dashboard", "/my-company", "/sertifikat", "/dokumen", "/submission", "/order", "/notifikasi", "/profil", "/lainnya", "/dev"].some(
-      (p) => pathname.startsWith(p)
-    );
-  if (!isKnownNonStealthRoute && /^\/[a-z0-9_-]{4,64}$/i.test(pathname)) {
+  if (!pathname.startsWith("/_next")) {
     runtimeDevCfg = await hydrateDevRuntimeConfigFromSupabase().catch(() => runtimeDevCfg);
   }
   const stealthPath = getDevStealthPath(runtimeDevCfg.devStealthPath);

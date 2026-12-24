@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { DEMO_SESSION_COOKIE } from "@/lib/portal-gate";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { verifyPortalMfaViaBridge } from "@/lib/sync-bridge-server";
 
 export async function POST(request: Request) {
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const body = await request.json().catch(() => null);
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : undefined;
   const portal_user_id =

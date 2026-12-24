@@ -4,9 +4,11 @@ import {
   SB_PORTAL_SESSION_MAX_AGE,
   createUnifiedPortalToken,
 } from "@/lib/portal-session-token";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { authenticateUnifiedSupabasePortalUser } from "@/lib/supabase-portal-server";
 
 export async function POST(request: Request) {
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const body = await request.json().catch(() => null);
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body?.password === "string" ? body.password : "";

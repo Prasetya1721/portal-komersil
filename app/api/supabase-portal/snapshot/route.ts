@@ -4,10 +4,12 @@ import {
   SB_PORTAL_SESSION_COOKIE,
   verifyUnifiedPortalToken,
 } from "@/lib/portal-session-token";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { loadUnifiedSupabaseSnapshotForUser } from "@/lib/supabase-portal-server";
 
 export async function GET() {
   await connection();
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const cookieStore = await cookies();
   const token = cookieStore.get(SB_PORTAL_SESSION_COOKIE)?.value;
   const verified = await verifyUnifiedPortalToken(token);

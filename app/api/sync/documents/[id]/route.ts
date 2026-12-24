@@ -1,4 +1,5 @@
 import { connection, NextResponse } from "next/server";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { fetchDocumentFromBridge } from "@/lib/sync-bridge-server";
 
 export async function GET(
@@ -6,6 +7,7 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   await connection();
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const { id } = await context.params;
   if (!id) {
     return NextResponse.json({ error: "ID dokumen wajib disertakan." }, { status: 400 });

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { sendPortalPresenceViaBridge } from "@/lib/sync-bridge-server";
 
 export async function POST(request: Request) {
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "Payload presence tidak valid." }, { status: 400 });

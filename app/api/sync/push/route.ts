@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { postWebhookToDatabaseBridge } from "@/lib/sync-bridge-server";
 
 const SUPPORTED_PUSH_EVENTS = new Set([
@@ -11,6 +12,7 @@ const SUPPORTED_PUSH_EVENTS = new Set([
 ]);
 
 export async function POST(request: Request) {
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const body = await request.json().catch(() => null);
   const event = typeof body?.event === "string" ? body.event.trim() : "";
   if (!event || !SUPPORTED_PUSH_EVENTS.has(event)) {

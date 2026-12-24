@@ -1,5 +1,8 @@
 import { connection } from "next/server";
-import { getEffectiveBridgeCredentials } from "@/lib/runtime-config";
+import {
+  getEffectiveBridgeCredentials,
+  hydrateDevRuntimeConfigFromSupabase,
+} from "@/lib/runtime-config";
 import {
   getRecentPortalSyncEvents,
   subscribePortalSyncEvents,
@@ -7,6 +10,7 @@ import {
 
 export async function GET(request: Request) {
   await connection();
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
   const { databaseApiUrl, syncSecret, hasValidBridge } = getEffectiveBridgeCredentials();
   const encoder = new TextEncoder();
 

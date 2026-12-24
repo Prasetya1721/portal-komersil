@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { requireDevApiSession } from "@/lib/dev-session-server";
-import { getEffectiveBridgeCredentials, isValidHttpUrl } from "@/lib/runtime-config";
+import {
+  getEffectiveBridgeCredentials,
+  hydrateDevRuntimeConfigFromSupabase,
+  isValidHttpUrl,
+} from "@/lib/runtime-config";
 import { signSyncPayload } from "@/lib/sync-events-bus";
 
 export async function POST(request: Request) {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
+  await hydrateDevRuntimeConfigFromSupabase().catch(() => null);
 
   const body = await request.json().catch(() => ({}));
   const effective = getEffectiveBridgeCredentials();
