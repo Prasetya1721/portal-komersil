@@ -3,27 +3,24 @@
 import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CheckCircle2, ClockAlert, Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ClockAlert, Eye, EyeOff, Lock, Mail, ShieldCheck } from "lucide-react";
 import { EndorserLogos, Logo } from "@/components/brand/Logo";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { usePortal } from "@/lib/portal-context";
-import { DEMO_ACCOUNTS } from "@/lib/seed-data";
 import type { PortalUser } from "@/types/database";
 
 function LoginFormPanel() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { login, verifyMfaLogin, isSupabaseMode, isBridgeMode, bridgeAccounts } = usePortal();
-
-  const previewAccounts = isBridgeMode && bridgeAccounts.length > 0 ? bridgeAccounts : DEMO_ACCOUNTS;
+  const { login, verifyMfaLogin } = usePortal();
 
   const expiredSession = searchParams.get("expired") === "1";
   const activated = searchParams.get("activated") === "1";
   const nextPath = searchParams.get("next");
 
-  const [email, setEmail] = useState(previewAccounts[0].email);
-  const [password, setPassword] = useState(isSupabaseMode ? "" : previewAccounts[0].password);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [pendingMfaUser, setPendingMfaUser] = useState<PortalUser | null>(null);
   const [mfaCode, setMfaCode] = useState("");
@@ -59,27 +56,6 @@ function LoginFormPanel() {
       return;
     }
 
-    redirectAfterSuccess();
-  }
-
-  async function handleQuickBridgeSwitch(acc: (typeof previewAccounts)[number]) {
-    setEmail(acc.email);
-    setPassword(acc.password);
-    setError("");
-    setPendingMfaUser(null);
-    setMfaCode("");
-    if (!isBridgeMode) return;
-    setLoading(true);
-    const res = await login(acc.email, acc.password, { demo: true });
-    setLoading(false);
-    if (res.mfaRequired && res.pendingUser) {
-      setPendingMfaUser(res.pendingUser);
-      return;
-    }
-    if (!res.ok) {
-      setError(res.error ?? "Gagal beralih akun.");
-      return;
-    }
     redirectAfterSuccess();
   }
 
@@ -222,35 +198,6 @@ function LoginFormPanel() {
           {pendingMfaUser ? "Verifikasi & Masuk" : "Masuk"}
         </Button>
       </form>
-
-      {!isSupabaseMode && (
-        <div className="mt-7 rounded-[var(--radius-md)] border border-[var(--border)] bg-white p-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
-            <KeyRound size={14} className="text-[var(--primary)]" />
-            <span>Akun Pratinjau Peran &amp; Multi-Perusahaan</span>
-          </div>
-          <p className="mt-1 text-[11px] text-gray-500">
-            {isBridgeMode
-              ? "Klik akun di bawah untuk masuk langsung ke Web Database (sandi bawaan seed: bki12345):"
-              : `Klik salah satu peran untuk mengisi otomatis kredensial (sandi: ${previewAccounts[0].password}):`}
-          </p>
-          <div className="mt-2.5 grid grid-cols-1 gap-1.5 max-h-56 overflow-y-auto">
-            {previewAccounts.map((acc) => (
-              <button
-                key={acc.email}
-                type="button"
-                onClick={() => void handleQuickBridgeSwitch(acc)}
-                className="flex items-center justify-between rounded-[var(--radius-sm)] border border-gray-200 px-2.5 py-1.5 text-left text-xs hover:border-[var(--brand-blue-500)] hover:bg-[var(--brand-blue-50)] transition-colors cursor-pointer"
-              >
-                <span className="font-medium text-gray-800 truncate">{acc.label}</span>
-                <span className="ml-2 text-[11px] text-[var(--primary)] shrink-0">
-                  {isBridgeMode ? "Masuk" : "Pilih"}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <p className="mt-7 text-center text-xs text-gray-500">
         Bantuan layanan customer:{" "}

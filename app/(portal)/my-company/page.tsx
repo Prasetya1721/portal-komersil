@@ -30,7 +30,7 @@ import { usePortal } from "@/lib/portal-context";
 import { cn, formatDateTimeWib } from "@/lib/utils";
 import type { PortalRole, ReminderChannel } from "@/types/database";
 
-type CompanyTab = "profil" | "anak" | "reminder" | "pengguna";
+type CompanyTab = "anak" | "profil" | "reminder" | "pengguna";
 
 export default function MyCompanyPage() {
   const {
@@ -55,7 +55,7 @@ export default function MyCompanyPage() {
   } = usePortal();
 
   const isAdmin = currentUser?.role === "company_admin";
-  const [activeTab, setActiveTab] = useState<CompanyTab>("profil");
+  const [activeTab, setActiveTab] = useState<CompanyTab>("anak");
 
   // Modal Ubah Kontak PIC + OTP (PRD 6.3)
   const [picModalOpen, setPicModalOpen] = useState(false);
@@ -308,8 +308,8 @@ export default function MyCompanyPage() {
   }
 
   const tabs: Array<{ id: CompanyTab; label: string; Icon: React.ComponentType<{ size?: number }> }> = [
-    { id: "profil", label: "Profil Perusahaan", Icon: Building2 },
     { id: "anak", label: `Sub / Anak Perusahaan (${subsidiaries.length})`, Icon: GitBranch },
+    { id: "profil", label: "Profil Perusahaan", Icon: Building2 },
     { id: "reminder", label: "Preferensi Reminder", Icon: BellRing },
     { id: "pengguna", label: `Pengguna (${companyUsers.length})`, Icon: Users },
   ];

@@ -1,8 +1,12 @@
 import { connection, NextResponse } from "next/server";
-import { getPublicRuntimeConfig } from "@/lib/runtime-config";
+import {
+  getPublicRuntimeConfig,
+  hydrateDevRuntimeConfigFromSupabase,
+} from "@/lib/runtime-config";
 
 export async function GET() {
   await connection();
+  await hydrateDevRuntimeConfigFromSupabase();
   const config = getPublicRuntimeConfig();
   return NextResponse.json(config, {
     headers: {

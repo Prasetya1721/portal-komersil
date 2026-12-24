@@ -33,7 +33,6 @@ import type {
   SubmissionType,
 } from "@/types/database";
 import {
-  AO_HENDRA,
   buildInitialSeedSnapshot,
   computeExpectedCertStatus,
   type LocalDatabaseSnapshot,
@@ -52,7 +51,7 @@ import {
 import { buildSamplePdfBlob } from "@/lib/pdf-preview";
 import { ToastViewport, type ToastItem } from "@/components/ui/Toast";
 
-const STORAGE_DB_KEY = "certtrack_portal_db_v3";
+const STORAGE_DB_KEY = "certtrack_portal_db_v4";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
@@ -334,6 +333,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const deferredSnapshotRef = useRef<LocalDatabaseSnapshot | null>(null);
   const pendingSupabaseReloadRef = useRef(false);
   const pendingBridgeReloadRef = useRef(false);
+  const pendingSupabasePwdRef = useRef<{ email: string; password: string } | null>(null);
   const activeFormsRef = useRef<number>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
@@ -407,6 +407,14 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadLocalSnapshot = useCallback((currentWib: string) => {
+    try {
+      localStorage.removeItem("certtrack_portal_db_v1");
+      localStorage.removeItem("certtrack_portal_db_v2");
+      localStorage.removeItem("certtrack_portal_db_v3");
+    } catch {
+      // ignore
+    }
+
     let loadedDb: LocalDatabaseSnapshot | null = null;
     try {
       const raw = localStorage.getItem(STORAGE_DB_KEY);
@@ -439,16 +447,29 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    const storedUid = localStorage.getItem(STORAGE_USER_KEY) || "pu-a-admin";
+    const rawStoredUid = localStorage.getItem(STORAGE_USER_KEY);
+    const matchedStoredUser =
+      rawStoredUid && rawStoredUid !== "NONE"
+        ? loadedDb.users.find((u) => u.id === rawStoredUid && u.status === "aktif")
+        : undefined;
+    const nextUid = matchedStoredUser ? matchedStoredUser.id : null;
+    if (!nextUid && rawStoredUid && rawStoredUid !== "NONE") {
+      try {
+        localStorage.removeItem(STORAGE_USER_KEY);
+      } catch {
+        // ignore
+      }
+    }
+
     setDb(loadedDb);
-    setActiveUserId(storedUid === "NONE" ? null : storedUid);
+    setActiveUserId(nextUid);
     setConnectionState(navigator.onLine ? "live" : "offline");
 
-    if (storedUid && storedUid !== "NONE") {
+    if (nextUid) {
       fetch("/api/demo-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: storedUid }),
+        body: JSON.stringify({ userId: nextUid }),
       }).catch(() => undefined);
     }
   }, []);
@@ -464,6 +485,25 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     } = await supabase.auth.getUser();
 
     if (userErr || !user) {
+      // Fallback: cek sesi cookie Supabase Terpadu (portal_users di database-bki)
+      try {
+        const unifiedRes = await fetch("/api/supabase-portal/snapshot", { cache: "no-store" });
+        if (unifiedRes.ok) {
+          const unifiedJson = (await unifiedRes.json()) as {
+            ok?: boolean;
+            activeUserId?: string;
+            snapshot?: LocalDatabaseSnapshot;
+          };
+          if (unifiedJson.ok && unifiedJson.snapshot && unifiedJson.activeUserId) {
+            setDb(unifiedJson.snapshot);
+            setActiveUserId(unifiedJson.activeUserId);
+            setConnectionState(navigator.onLine ? "live" : "offline");
+            return true;
+          }
+        }
+      } catch {
+        // ignore
+      }
       setActiveUserId(null);
       setDb(null);
       setConnectionState(navigator.onLine ? "live" : "offline");
@@ -673,19 +713,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       });
 
       const storedUid = localStorage.getItem(STORAGE_USER_KEY);
-      let nextUid: string | null = null;
-      if (storedUid === "NONE") {
-        nextUid = null;
-      } else if (storedUid && snap.users.some((u) => u.id === storedUid)) {
-        nextUid = storedUid;
-      } else if (snap.users.length > 0) {
-        nextUid = snap.users[0].id;
-        try {
-          localStorage.setItem(STORAGE_USER_KEY, nextUid);
-        } catch {
-          // ignore
-        }
-      }
+      const nextUid =
+        storedUid &&
+        storedUid !== "NONE" &&
+        snap.users.some((u) => u.id === storedUid && u.status === "aktif")
+          ? storedUid
+          : null;
       setActiveUserId(nextUid);
       setConnectionState(navigator.onLine ? "live" : "offline");
       return true;
@@ -1154,6 +1187,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
         await supabase?.auth.signOut();
+        await fetch("/api/supabase-portal/auth", { method: "DELETE" }).catch(() => undefined);
       }
       await fetch("/api/demo-session", { method: "DELETE" }).catch(() => undefined);
       try {
@@ -1463,24 +1497,68 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (isSupabaseMode) {
         const supabase = getSupabaseBrowserClient();
         if (!supabase) return { ok: false, error: "Layanan autentikasi belum siap." };
-        const { error } = await supabase.auth.signInWithPassword({
+
+        // 1. Coba Supabase Auth standar jika akun dibuat melalui auth.users
+        const { error: authErr } = await supabase.auth.signInWithPassword({
           email,
           password: passwordInput,
         });
-        if (error) {
-          return { ok: false, error: recordFailure() };
+
+        if (!authErr) {
+          delete lockMap[email];
+          localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+          const loaded = await loadSupabaseSnapshot(false);
+          if (loaded) {
+            setSelectedCompanyId("ALL");
+            return { ok: true };
+          }
         }
-        delete lockMap[email];
-        localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
-        const loaded = await loadSupabaseSnapshot(false);
-        if (!loaded) {
-          return {
-            ok: false,
-            error: "Akun belum terdaftar sebagai pengguna portal aktif (portal_users).",
-          };
+
+        // 2. Fallback: autentikasi langsung ke tabel portal_users pada Supabase Terpadu (database-bki)
+        const unifiedRes = await fetch("/api/supabase-portal/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: passwordInput }),
+        }).catch(() => null);
+
+        if (unifiedRes) {
+          const unifiedJson = (await unifiedRes.json().catch(() => null)) as {
+            ok?: boolean;
+            mfaRequired?: boolean;
+            user?: PortalUser;
+            error?: string;
+          } | null;
+
+          if (unifiedRes.ok && unifiedJson?.ok && unifiedJson.user) {
+            delete lockMap[email];
+            try {
+              localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+            } catch {
+              // ignore
+            }
+            if (unifiedJson.mfaRequired) {
+              pendingSupabasePwdRef.current = { email, password: passwordInput };
+              return {
+                ok: false,
+                mfaRequired: true,
+                pendingUser: unifiedJson.user,
+              };
+            }
+            pendingSupabasePwdRef.current = null;
+            const loaded = await loadSupabaseSnapshot(false);
+            if (!loaded) {
+              return {
+                ok: false,
+                error: "Gagal memuat data perusahaan dari Supabase terpadu.",
+              };
+            }
+            setSelectedCompanyId("ALL");
+            return { ok: true };
+          }
+          return { ok: false, error: recordFailure(unifiedJson?.error) };
         }
-        setSelectedCompanyId("ALL");
-        return { ok: true };
+
+        return { ok: false, error: recordFailure() };
       }
 
       if (isBridgeMode) {
@@ -1578,6 +1656,32 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (!code) {
         return { ok: false, mfaRequired: true, pendingUser, error: "Masukkan kode verifikasi MFA." };
       }
+
+      if (isSupabaseMode && pendingSupabasePwdRef.current) {
+        const { email, password } = pendingSupabasePwdRef.current;
+        const unifiedRes = await fetch("/api/supabase-portal/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password, code }),
+        }).catch(() => null);
+        const unifiedJson = (await unifiedRes?.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+        } | null;
+        if (!unifiedRes || !unifiedRes.ok || !unifiedJson?.ok) {
+          return {
+            ok: false,
+            mfaRequired: true,
+            pendingUser,
+            error: unifiedJson?.error ?? "Kode verifikasi MFA tidak valid.",
+          };
+        }
+        pendingSupabasePwdRef.current = null;
+        await loadSupabaseSnapshot(false);
+        setSelectedCompanyId("ALL");
+        return { ok: true };
+      }
+
       const res = await fetch("/api/sync/verify-mfa", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1603,7 +1707,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       void loadBridgeSnapshot(true);
       return { ok: true };
     },
-    [finalizeLocalOrBridgeSession, loadBridgeSnapshot]
+    [finalizeLocalOrBridgeSession, isSupabaseMode, loadBridgeSnapshot, loadSupabaseSnapshot]
   );
 
   const getInvitationPreview = useCallback(
@@ -3260,7 +3364,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               renewal_in_progress: false,
               revoked_at: null,
               revoked_reason: null,
-              account_officer_id: AO_HENDRA.id,
+              account_officer_id: targetOrder.account_officer_id,
               source: "portal",
               created_at: nowIso,
               updated_at: nowIso,

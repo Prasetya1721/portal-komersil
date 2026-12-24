@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export type DataSourceMode = "auto" | "bridge" | "supabase" | "local";
@@ -16,6 +17,7 @@ export interface DevRuntimeConfig {
   maintenanceMessage: string;
   announcementBanner: string;
   idleTimeoutMinutes: number;
+  devUsername: string | null;
   devPasswordHash: string | null;
   updatedAt: string | null;
   updatedBy: string | null;
@@ -38,7 +40,8 @@ export interface PublicRuntimeConfig {
   updatedAt: string | null;
 }
 
-const CONFIG_PATH = path.join(process.cwd(), ".bki-dev-config.json");
+const LOCAL_CONFIG_PATH = path.join(process.cwd(), ".bki-dev-config.json");
+const TMP_CONFIG_PATH = path.join(os.tmpdir(), "bki-portal-dev-config.json");
 const ENV_LOCAL_PATH = path.join(process.cwd(), ".env.local");
 
 const DEFAULT_DATABASE_API_URL = "https://database-bki.vercel.app";
@@ -57,6 +60,7 @@ const DEFAULT_CONFIG: DevRuntimeConfig = {
     "Portal sedang dalam pemeliharaan terjadwal oleh tim pengembang untuk sinkronisasi database. Silakan coba beberapa saat lagi.",
   announcementBanner: "",
   idleTimeoutMinutes: 30,
+  devUsername: null,
   devPasswordHash: null,
   updatedAt: null,
   updatedBy: null,
@@ -64,6 +68,43 @@ const DEFAULT_CONFIG: DevRuntimeConfig = {
 
 let cachedFileMtimeMs = -1;
 let cachedConfig: DevRuntimeConfig | null = null;
+let cachedRemoteHydratedAt = 0;
+
+function isServerlessReadOnly(): boolean {
+  return process.env.VERCEL === "1" || process.env.NOW_REGION !== undefined;
+}
+
+function resolveActiveConfigPath(): string {
+  if (!isServerlessReadOnly() && fs.existsSync(LOCAL_CONFIG_PATH)) {
+    return LOCAL_CONFIG_PATH;
+  }
+  if (fs.existsSync(TMP_CONFIG_PATH)) {
+    return TMP_CONFIG_PATH;
+  }
+  return isServerlessReadOnly() ? TMP_CONFIG_PATH : LOCAL_CONFIG_PATH;
+}
+
+function normalizeRuntimeConfig(parsed: Partial<DevRuntimeConfig>): DevRuntimeConfig {
+  return {
+    ...DEFAULT_CONFIG,
+    ...parsed,
+    dataSourceMode:
+      parsed.dataSourceMode === "bridge" ||
+      parsed.dataSourceMode === "supabase" ||
+      parsed.dataSourceMode === "local" ||
+      parsed.dataSourceMode === "auto"
+        ? parsed.dataSourceMode
+        : "auto",
+    realtimePollIntervalSec: Math.max(
+      5,
+      Math.min(300, Number(parsed.realtimePollIntervalSec) || 30)
+    ),
+    idleTimeoutMinutes: Math.max(
+      5,
+      Math.min(240, Number(parsed.idleTimeoutMinutes) || 30)
+    ),
+  };
+}
 
 export function isValidSupabasePair(url: string, anonKey: string): boolean {
   const cleanUrl = url.trim();
@@ -81,42 +122,25 @@ export function isValidHttpUrl(url: string): boolean {
 
 export function readDevRuntimeConfig(): DevRuntimeConfig {
   try {
-    const stat = fs.statSync(CONFIG_PATH);
+    const configPath = resolveActiveConfigPath();
+    const stat = fs.statSync(/*turbopackIgnore: true*/ configPath);
     if (cachedConfig && cachedFileMtimeMs === stat.mtimeMs) {
       return cachedConfig;
     }
-    const raw = fs.readFileSync(CONFIG_PATH, "utf8");
+    const raw = fs.readFileSync(/*turbopackIgnore: true*/ configPath, "utf8");
     const parsed = JSON.parse(raw) as Partial<DevRuntimeConfig>;
-    const merged: DevRuntimeConfig = {
-      ...DEFAULT_CONFIG,
-      ...parsed,
-      dataSourceMode:
-        parsed.dataSourceMode === "bridge" ||
-        parsed.dataSourceMode === "supabase" ||
-        parsed.dataSourceMode === "local" ||
-        parsed.dataSourceMode === "auto"
-          ? parsed.dataSourceMode
-          : "auto",
-      realtimePollIntervalSec: Math.max(
-        5,
-        Math.min(300, Number(parsed.realtimePollIntervalSec) || 30)
-      ),
-      idleTimeoutMinutes: Math.max(
-        5,
-        Math.min(240, Number(parsed.idleTimeoutMinutes) || 30)
-      ),
-    };
+    const merged = normalizeRuntimeConfig(parsed);
     cachedConfig = merged;
     cachedFileMtimeMs = stat.mtimeMs;
     return merged;
   } catch {
+    if (cachedConfig) return cachedConfig;
     return { ...DEFAULT_CONFIG };
   }
 }
 
 export function writeDevRuntimeConfig(next: DevRuntimeConfig): DevRuntimeConfig {
-  const sanitized: DevRuntimeConfig = {
-    ...DEFAULT_CONFIG,
+  const sanitized: DevRuntimeConfig = normalizeRuntimeConfig({
     ...next,
     databaseApiUrl: next.databaseApiUrl.trim().replace(/\/+$/, ""),
     syncSecret: next.syncSecret.trim(),
@@ -126,23 +150,176 @@ export function writeDevRuntimeConfig(next: DevRuntimeConfig): DevRuntimeConfig 
     maintenanceMessage:
       next.maintenanceMessage.trim() || DEFAULT_CONFIG.maintenanceMessage,
     announcementBanner: next.announcementBanner.trim(),
-    realtimePollIntervalSec: Math.max(
-      5,
-      Math.min(300, Number(next.realtimePollIntervalSec) || 30)
-    ),
-    idleTimeoutMinutes: Math.max(5, Math.min(240, Number(next.idleTimeoutMinutes) || 30)),
+    devUsername: next.devUsername?.trim().toLowerCase() || null,
     updatedAt: new Date().toISOString(),
-  };
+  });
 
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(sanitized, null, 2), "utf8");
-  try {
-    const stat = fs.statSync(CONFIG_PATH);
-    cachedFileMtimeMs = stat.mtimeMs;
-  } catch {
-    cachedFileMtimeMs = Date.now();
+  const targetPaths = isServerlessReadOnly()
+    ? [TMP_CONFIG_PATH]
+    : [LOCAL_CONFIG_PATH, TMP_CONFIG_PATH];
+
+  for (const targetPath of targetPaths) {
+    try {
+      fs.writeFileSync(targetPath, JSON.stringify(sanitized, null, 2), "utf8");
+      const stat = fs.statSync(targetPath);
+      cachedFileMtimeMs = stat.mtimeMs;
+      break;
+    } catch {
+      // Coba path berikutnya (/tmp pada filesystem read-only Vercel)
+    }
   }
+
   cachedConfig = sanitized;
   return sanitized;
+}
+
+function getBootstrapSupabaseServiceCreds(runtime?: DevRuntimeConfig) {
+  const url = (
+    runtime?.supabaseUrl?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    ""
+  ).replace(/\/+$/, "");
+  const serviceKey =
+    runtime?.supabaseServiceRoleKey?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    "";
+  if (!url || !serviceKey) return null;
+  return { url, serviceKey };
+}
+
+/**
+ * Menyelaraskan konfigurasi runtime portal dari Supabase terpadu (tabel `portal_runtime_config`
+ * dan fallback `dev_portal_config` milik database-bki) agar konfigurasi di /dev persisten di Vercel.
+ */
+export async function hydrateDevRuntimeConfigFromSupabase(
+  force = false
+): Promise<DevRuntimeConfig> {
+  const localCfg = readDevRuntimeConfig();
+  const now = Date.now();
+  if (!force && now - cachedRemoteHydratedAt < 5_000) {
+    return localCfg;
+  }
+
+  const creds = getBootstrapSupabaseServiceCreds(localCfg);
+  if (!creds) return localCfg;
+
+  try {
+    const [portalCfgRes, bridgeCfgRes] = await Promise.all([
+      fetch(`${creds.url}/rest/v1/portal_runtime_config?id=eq.1&select=config_json`, {
+        headers: {
+          apikey: creds.serviceKey,
+          Authorization: `Bearer ${creds.serviceKey}`,
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(3500),
+      }).catch(() => null),
+      fetch(
+        `${creds.url}/rest/v1/dev_portal_config?id=eq.1&select=shared_sync_secret,supabase_url,supabase_anon_key,realtime_channel`,
+        {
+          headers: {
+            apikey: creds.serviceKey,
+            Authorization: `Bearer ${creds.serviceKey}`,
+          },
+          cache: "no-store",
+          signal: AbortSignal.timeout(3500),
+        }
+      ).catch(() => null),
+    ]);
+
+    let nextCfg = { ...localCfg };
+    let changed = false;
+
+    if (portalCfgRes?.ok) {
+      const rows = (await portalCfgRes.json().catch(() => [])) as Array<{
+        config_json?: Partial<DevRuntimeConfig>;
+      }>;
+      const remoteJson = rows[0]?.config_json;
+      if (remoteJson && typeof remoteJson === "object") {
+        const remoteUpdated = remoteJson.updatedAt || "";
+        const localUpdated = nextCfg.updatedAt || "";
+        if (!localUpdated || (remoteUpdated && remoteUpdated >= localUpdated)) {
+          nextCfg = normalizeRuntimeConfig({
+            ...nextCfg,
+            ...remoteJson,
+          });
+          changed = true;
+        }
+      }
+    }
+
+    if (bridgeCfgRes?.ok) {
+      const rows = (await bridgeCfgRes.json().catch(() => [])) as Array<{
+        shared_sync_secret?: string;
+      }>;
+      const sharedSecret = rows[0]?.shared_sync_secret?.trim();
+      if (sharedSecret && !nextCfg.syncSecret && !process.env.BKI_SYNC_SECRET?.trim()) {
+        nextCfg.syncSecret = sharedSecret;
+        changed = true;
+      }
+    }
+
+    cachedRemoteHydratedAt = now;
+    if (changed) {
+      cachedConfig = nextCfg;
+      try {
+        const target = isServerlessReadOnly() ? TMP_CONFIG_PATH : LOCAL_CONFIG_PATH;
+        fs.writeFileSync(target, JSON.stringify(nextCfg, null, 2), "utf8");
+        cachedFileMtimeMs = fs.statSync(target).mtimeMs;
+      } catch {
+        // Abaikan jika disk read-only
+      }
+    }
+    return nextCfg;
+  } catch {
+    return localCfg;
+  }
+}
+
+export async function persistDevRuntimeConfigToSupabase(
+  cfg: DevRuntimeConfig
+): Promise<{ ok: boolean; error?: string }> {
+  const creds = getBootstrapSupabaseServiceCreds(cfg);
+  if (!creds) return { ok: false, error: "Supabase Service Role belum disetel." };
+
+  const safeCopy: Partial<DevRuntimeConfig> = {
+    ...cfg,
+    // Jangan simpan service role key di tabel config agar tetap rahasia di env server
+    supabaseServiceRoleKey: "",
+  };
+
+  try {
+    const res = await fetch(`${creds.url}/rest/v1/portal_runtime_config?on_conflict=id`, {
+      method: "POST",
+      headers: {
+        apikey: creds.serviceKey,
+        Authorization: `Bearer ${creds.serviceKey}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify([
+        {
+          id: 1,
+          config_json: safeCopy,
+          updated_at: cfg.updatedAt ?? new Date().toISOString(),
+          updated_by: cfg.updatedBy ?? null,
+        },
+      ]),
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return { ok: false, error: text || `HTTP ${res.status}` };
+    }
+    cachedRemoteHydratedAt = Date.now();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal menyimpan config ke Supabase.",
+    };
+  }
 }
 
 export function getEffectiveBridgeCredentials(runtimeInput?: DevRuntimeConfig) {
@@ -189,8 +366,9 @@ export function getEffectiveSupabaseCredentials() {
   } else if (runtime.dataSourceMode === "supabase") {
     effectiveSource = hasValid ? "supabase" : "local";
   } else {
-    if (hasValid) effectiveSource = "supabase";
-    else if (bridge.hasValidBridge) effectiveSource = "bridge";
+    // Mode "auto": prioritaskan Bridge Web DB bila tersedia, lalu Supabase terpadu langsung
+    if (bridge.hasValidBridge) effectiveSource = "bridge";
+    else if (hasValid) effectiveSource = "supabase";
     else effectiveSource = "local";
   }
 
@@ -215,8 +393,8 @@ export function getPublicRuntimeConfig(): PublicRuntimeConfig {
     hasValidBridge: bridge.hasValidBridge,
     databaseApiUrl: bridge.databaseApiUrl,
     hasValidSupabase: hasValid,
-    supabaseUrl: effectiveSource === "supabase" ? url : "",
-    supabaseAnonKey: effectiveSource === "supabase" ? anonKey : "",
+    supabaseUrl: url,
+    supabaseAnonKey: anonKey,
     realtimeEnabled: runtime.realtimeEnabled,
     realtimePollIntervalSec: runtime.realtimePollIntervalSec,
     maintenanceMode: runtime.maintenanceMode,
@@ -234,6 +412,12 @@ export function syncConfigToEnvLocal(params: {
   supabaseAnonKey?: string;
   supabaseServiceRoleKey?: string;
 }): { ok: boolean; error?: string } {
+  if (isServerlessReadOnly()) {
+    return {
+      ok: false,
+      error: "Penulisan .env.local dinonaktifkan di Vercel; gunakan Environment Variables Vercel.",
+    };
+  }
   try {
     let lines: string[] = [];
     if (fs.existsSync(ENV_LOCAL_PATH)) {
@@ -290,6 +474,7 @@ export function syncConfigToEnvLocal(params: {
 }
 
 export function hasEnvLocalFile(): boolean {
+  if (isServerlessReadOnly()) return false;
   return fs.existsSync(ENV_LOCAL_PATH);
 }
 

@@ -12,7 +12,6 @@ import {
   Mail,
   Phone,
   ReceiptText,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -50,11 +49,9 @@ export default function MyOrderPage() {
     documents,
     certificates,
     flashedIds,
-    isSupabaseMode,
     getCertificateType,
     submitOrderPo,
     createSignedDocumentUrl,
-    simulateAdvanceActiveOrder,
   } = usePortal();
 
   const isViewer = currentUser?.role === "company_viewer";
@@ -261,18 +258,6 @@ export default function MyOrderPage() {
                             : resolvedPoNumber
                               ? "Perbarui PO"
                               : "Kirim / Unggah PO"}
-                        </Button>
-                      )}
-                    {!isSupabaseMode &&
-                      ord.status !== "SELESAI" &&
-                      ord.status !== "DIBATALKAN" && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          leftIcon={<Sparkles size={14} />}
-                          onClick={() => simulateAdvanceActiveOrder(ord.id)}
-                        >
-                          Simulasi Tahap Berikutnya
                         </Button>
                       )}
                     {resultingCert && (

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { hashDevPassword, isUsingCustomDevEnv } from "@/lib/dev-auth";
+import { getDevUsername, hashDevPassword, isUsingCustomDevEnv } from "@/lib/dev-auth";
 import { requireDevApiSession } from "@/lib/dev-session-server";
 import { isPortalGateEnabled } from "@/lib/portal-gate";
 import {
@@ -7,9 +7,11 @@ import {
   getEffectiveSupabaseCredentials,
   getPublicRuntimeConfig,
   hasEnvLocalFile,
+  hydrateDevRuntimeConfigFromSupabase,
   isValidHttpUrl,
   isValidSupabasePair,
   maskSecret,
+  persistDevRuntimeConfigToSupabase,
   readDevRuntimeConfig,
   syncConfigToEnvLocal,
   writeDevRuntimeConfig,
@@ -39,11 +41,13 @@ function buildSanitizedDevConfigResponse() {
       maintenanceMessage: runtime.maintenanceMessage,
       announcementBanner: runtime.announcementBanner,
       idleTimeoutMinutes: runtime.idleTimeoutMinutes,
+      devUsername: getDevUsername(runtime.devUsername),
       updatedAt: runtime.updatedAt,
       updatedBy: runtime.updatedBy,
     },
     runtimeSummary: pub,
     environment: {
+      isVercel: process.env.VERCEL === "1",
       hasEnvLocal: hasEnvLocalFile(),
       hasEnvDatabaseApiUrl: Boolean(process.env.BKI_DATABASE_API_URL?.trim()),
       hasEnvSyncSecret: Boolean(process.env.BKI_SYNC_SECRET?.trim()),
@@ -52,6 +56,7 @@ function buildSanitizedDevConfigResponse() {
       hasEnvServiceRoleKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
       portalGateEnabled: isPortalGateEnabled(),
       usingCustomDevEnv: isUsingCustomDevEnv(),
+      canRotateDevUser: !process.env.DEV_ACCESS_USER?.trim(),
       canRotateDevPassword: !process.env.DEV_ACCESS_PASSWORD?.trim(),
       appUrl: process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000",
       timezone: process.env.NEXT_PUBLIC_TIMEZONE?.trim() || "Asia/Pontianak",
@@ -63,6 +68,7 @@ export async function GET() {
   const auth = await requireDevApiSession();
   if (!auth.ok) return auth.response;
 
+  await hydrateDevRuntimeConfigFromSupabase();
   return NextResponse.json(buildSanitizedDevConfigResponse(), {
     headers: { "Cache-Control": "no-store, max-age=0" },
   });
@@ -156,6 +162,20 @@ export async function PUT(request: Request) {
     }
   }
 
+  let devUsername = current.devUsername;
+  if (typeof body.newDevUsername === "string" && body.newDevUsername.trim()) {
+    if (process.env.DEV_ACCESS_USER?.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            "DEV_ACCESS_USER dikunci melalui environment variable (.env). Ubah langsung di environment server.",
+        },
+        { status: 400 }
+      );
+    }
+    devUsername = body.newDevUsername.trim().toLowerCase();
+  }
+
   let devPasswordHash = current.devPasswordHash;
   if (typeof body.newDevPassword === "string" && body.newDevPassword.length > 0) {
     if (process.env.DEV_ACCESS_PASSWORD?.trim()) {
@@ -176,7 +196,7 @@ export async function PUT(request: Request) {
     devPasswordHash = await hashDevPassword(body.newDevPassword);
   }
 
-  writeDevRuntimeConfig({
+  const savedCfg = writeDevRuntimeConfig({
     ...current,
     dataSourceMode,
     databaseApiUrl,
@@ -208,9 +228,12 @@ export async function PUT(request: Request) {
       typeof body.idleTimeoutMinutes === "number"
         ? body.idleTimeoutMinutes
         : current.idleTimeoutMinutes,
+    devUsername,
     devPasswordHash,
     updatedBy: auth.username,
   });
+
+  const supabaseSyncResult = await persistDevRuntimeConfigToSupabase(savedCfg);
 
   let envSyncResult: { ok: boolean; error?: string } | null = null;
   if (body.syncEnvLocal === true) {
@@ -225,6 +248,7 @@ export async function PUT(request: Request) {
 
   return NextResponse.json({
     ok: true,
+    supabaseSyncResult,
     envSyncResult,
     ...buildSanitizedDevConfigResponse(),
   });

@@ -8,10 +8,9 @@ import {
   ChevronRight,
   ClipboardList,
   LogOut,
-  Sparkles,
   User,
 } from "lucide-react";
-import { Card, CardBody, CardHeader } from "@/components/ui/Card";
+import { Card, CardBody } from "@/components/ui/Card";
 import { RoleBadge } from "@/components/ui/StatusBadge";
 import { Button } from "@/components/ui/Button";
 import { usePortal } from "@/lib/portal-context";
@@ -21,11 +20,7 @@ export default function LainnyaPage() {
     currentUser,
     company,
     unreadNotifCount,
-    isSupabaseMode,
     logout,
-    simulateStaffUpdateValidity,
-    simulateIncomingReminderH30,
-    simulateAdvanceActiveOrder,
   } = usePortal();
 
   if (!currentUser) return null;
@@ -93,45 +88,6 @@ export default function LainnyaPage() {
           ))}
         </div>
       </Card>
-
-      {!isSupabaseMode && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <Sparkles size={16} className="text-[var(--primary)]" />
-              <h2 className="text-sm font-semibold text-gray-900">
-                Uji Integrasi Realtime (Internal → Portal)
-              </h2>
-            </div>
-          </CardHeader>
-          <CardBody className="space-y-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="w-full justify-start"
-              onClick={() => simulateStaffUpdateValidity()}
-            >
-              1. Simulasi staf BKI ubah masa berlaku sertifikat
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="w-full justify-start"
-              onClick={() => simulateIncomingReminderH30()}
-            >
-              2. Simulasi kirim Reminder H-30
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="w-full justify-start"
-              onClick={() => simulateAdvanceActiveOrder()}
-            >
-              3. Simulasi majukan status Order aktif
-            </Button>
-          </CardBody>
-        </Card>
-      )}
 
       <Button
         variant="danger"

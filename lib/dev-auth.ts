@@ -7,8 +7,12 @@ const DEFAULT_DEV_SECRET = "bki-komersil-dev-hmac-secret-2026";
 
 const encoder = new TextEncoder();
 
-export function getDevUsername(): string {
-  return process.env.DEV_ACCESS_USER?.trim() || DEFAULT_DEV_USER;
+export function getDevUsername(runtimeUsername?: string | null): string {
+  return (
+    process.env.DEV_ACCESS_USER?.trim() ||
+    runtimeUsername?.trim() ||
+    DEFAULT_DEV_USER
+  );
 }
 
 function getDevPassword(): string {
@@ -69,10 +73,11 @@ async function signPayload(payload: string, secret: string): Promise<string> {
 export async function verifyDevCredentials(
   usernameInput: string,
   passwordInput: string,
-  runtimePasswordHash?: string | null
+  runtimePasswordHash?: string | null,
+  runtimeUsername?: string | null
 ): Promise<boolean> {
   const normalizedInputUser = usernameInput.trim().toLowerCase();
-  const expectedUser = getDevUsername().toLowerCase();
+  const expectedUser = getDevUsername(runtimeUsername).toLowerCase();
   if (!normalizedInputUser || !passwordInput) return false;
 
   const [userA, userB] = await Promise.all([

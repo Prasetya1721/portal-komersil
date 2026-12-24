@@ -47,8 +47,7 @@ export async function GET() {
         .limit(30),
       client
         .from("app_settings")
-        .select("key, value, updated_at")
-        .order("key", { ascending: true }),
+        .select("*"),
       client
         .from("audit_logs")
         .select("id, actor_id, action, entity, entity_id, at")

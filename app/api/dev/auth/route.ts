@@ -8,7 +8,10 @@ import {
   verifyDevCredentials,
 } from "@/lib/dev-auth";
 import { getActiveDevSession } from "@/lib/dev-session-server";
-import { readDevRuntimeConfig } from "@/lib/runtime-config";
+import {
+  hydrateDevRuntimeConfigFromSupabase,
+  readDevRuntimeConfig,
+} from "@/lib/runtime-config";
 
 const MAX_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
@@ -27,11 +30,14 @@ function getClientKey(request: Request, username: string): string {
 
 export async function GET() {
   const session = await getActiveDevSession();
+  const runtime = await hydrateDevRuntimeConfigFromSupabase();
   return NextResponse.json({
     authenticated: session.authenticated,
     username: session.username ?? null,
     usingCustomEnv: isUsingCustomDevEnv(),
-    configuredUsername: session.authenticated ? getDevUsername() : undefined,
+    configuredUsername: session.authenticated
+      ? getDevUsername(runtime.devUsername)
+      : undefined,
   });
 }
 
@@ -58,8 +64,15 @@ export async function POST(request: Request) {
     );
   }
 
-  const runtime = readDevRuntimeConfig();
-  const valid = await verifyDevCredentials(username, password, runtime.devPasswordHash);
+  const runtime = await hydrateDevRuntimeConfigFromSupabase().catch(() =>
+    readDevRuntimeConfig()
+  );
+  const valid = await verifyDevCredentials(
+    username,
+    password,
+    runtime.devPasswordHash,
+    runtime.devUsername
+  );
 
   if (!valid) {
     const prevAttempts = lock?.lockedUntilMs && lock.lockedUntilMs <= now ? 0 : (lock?.attempts ?? 0);

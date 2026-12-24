@@ -20,6 +20,8 @@ const PORTAL_TABLES = [
   "notifications",
   "company_change_requests",
   "app_settings",
+  "dev_portal_config",
+  "portal_runtime_config",
   "audit_logs",
 ] as const;
 

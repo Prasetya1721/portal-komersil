@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Send,
   Shield,
-  Sparkles,
   User,
   WifiOff,
 } from "lucide-react";
@@ -51,7 +50,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const {
     ready,
-    isSupabaseMode,
     announcementBanner,
     maintenanceMode,
     currentUser,
@@ -72,19 +70,14 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     refreshData,
     logout,
     nowMs,
-    simulateStaffUpdateValidity,
-    simulateIncomingReminderH30,
-    simulateAdvanceActiveOrder,
   } = usePortal();
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
-  const [simOpen, setSimOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
-  const simRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (ready && !currentUser) {
@@ -97,7 +90,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       const target = e.target as Node;
       if (notifRef.current && !notifRef.current.contains(target)) setNotifOpen(false);
       if (userRef.current && !userRef.current.contains(target)) setUserOpen(false);
-      if (simRef.current && !simRef.current.contains(target)) setSimOpen(false);
     }
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
@@ -202,62 +194,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 </>
               )}
             </div>
-
-            {/* Simulator Realtime BKI Internal (hanya muncul bila tanpa backend Supabase live) */}
-            {!isSupabaseMode && (
-              <div ref={simRef} className="relative hidden md:block">
-                <button
-                  type="button"
-                  onClick={() => setSimOpen((v) => !v)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-sky-400/30 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-100 hover:bg-sky-500/25 cursor-pointer"
-                >
-                  <Sparkles size={14} />
-                  <span>Simulasi BKI</span>
-                </button>
-                {simOpen && (
-                  <div className="absolute right-0 mt-2 w-72 rounded-[var(--radius-md)] border border-gray-200 bg-white p-3 text-gray-900 shadow-[var(--shadow-md)]">
-                    <p className="text-xs font-semibold text-gray-900">
-                      Uji Integrasi Realtime (Internal → Portal)
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-gray-500">
-                      Simulasikan aksi staf BKI Komersil tanpa muat ulang halaman:
-                    </p>
-                    <div className="mt-2.5 space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          simulateStaffUpdateValidity();
-                          setSimOpen(false);
-                        }}
-                        className="w-full rounded-md border border-gray-200 px-2.5 py-2 text-left text-xs font-medium text-gray-800 hover:bg-[var(--brand-blue-50)] hover:border-[var(--brand-blue-500)] cursor-pointer"
-                      >
-                        1. Staf BKI perbarui masa berlaku sertifikat (&lt;3 dtk)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          simulateIncomingReminderH30();
-                          setSimOpen(false);
-                        }}
-                        className="w-full rounded-md border border-gray-200 px-2.5 py-2 text-left text-xs font-medium text-gray-800 hover:bg-[var(--brand-blue-50)] hover:border-[var(--brand-blue-500)] cursor-pointer"
-                      >
-                        2. Sistem kirim Reminder H-30 ke portal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          simulateAdvanceActiveOrder();
-                          setSimOpen(false);
-                        }}
-                        className="w-full rounded-md border border-gray-200 px-2.5 py-2 text-left text-xs font-medium text-gray-800 hover:bg-[var(--brand-blue-50)] hover:border-[var(--brand-blue-500)] cursor-pointer"
-                      >
-                        3. Majukan status Order berjalan (s.d. Selesai)
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
 
             {/* Lonceng Notifikasi (desain.md 7.7) */}
             <div ref={notifRef} className="relative">

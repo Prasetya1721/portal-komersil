@@ -6,11 +6,16 @@ import {
   verifyDevSessionToken,
 } from "@/lib/dev-auth";
 import {
+  DEMO_SESSION_COOKIE,
   PORTAL_GATE_COOKIE,
   isPortalGateEnabled,
   sanitizeNextPath,
   verifyPortalGateToken,
 } from "@/lib/portal-gate";
+import {
+  SB_PORTAL_SESSION_COOKIE,
+  verifyUnifiedPortalToken,
+} from "@/lib/portal-session-token";
 import {
   getEffectiveSupabaseCredentials,
   getPublicRuntimeConfig,
@@ -145,17 +150,20 @@ export async function proxy(request: NextRequest) {
   const isPublic = PUBLIC_AUTH_PATHS.some((p) => pathname.startsWith(p));
   const { url, anonKey, hasValid, effectiveSource } = getEffectiveSupabaseCredentials();
 
-  // 2. Mode interaktif lokal (jika Supabase belum dikonfigurasi atau mode dipaksa lokal)
+  // 2. Mode Bridge / Lokal (session via cookie portal customer)
   if (effectiveSource !== "supabase" || !hasValid) {
+    const hasPortalSession = Boolean(request.cookies.get(DEMO_SESSION_COOKIE)?.value);
     if (pathname === "/") {
       return applySecurityHeaders(
-        NextResponse.redirect(new URL("/dashboard", request.url))
+        NextResponse.redirect(
+          new URL(hasPortalSession ? "/dashboard" : "/login", request.url)
+        )
       );
     }
     return applySecurityHeaders(NextResponse.next());
   }
 
-  // 3. Mode Supabase penuh: segarkan sesi pengguna
+  // 3. Mode Supabase terpadu: cek sesi Supabase Auth maupun cookie portal_users terpadu
   let supabaseResponse = NextResponse.next({ request });
   const supabase = createServerClient(url, anonKey, {
     cookies: {
@@ -176,7 +184,11 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && !isPublic && !pathname.startsWith("/api/")) {
+  const sbPortalCookie = request.cookies.get(SB_PORTAL_SESSION_COOKIE)?.value;
+  const sbPortalVerified = await verifyUnifiedPortalToken(sbPortalCookie);
+  const isAuthenticated = Boolean(user || sbPortalVerified.valid);
+
+  if (!isAuthenticated && !isPublic && !pathname.startsWith("/api/")) {
     const loginUrl = new URL("/login", request.url);
     if (pathname !== "/") {
       loginUrl.searchParams.set("next", pathname);
@@ -184,7 +196,7 @@ export async function proxy(request: NextRequest) {
     return applySecurityHeaders(NextResponse.redirect(loginUrl));
   }
 
-  if (user && (pathname === "/" || pathname === "/login")) {
+  if (isAuthenticated && (pathname === "/" || pathname === "/login")) {
     return applySecurityHeaders(
       NextResponse.redirect(new URL("/dashboard", request.url))
     );

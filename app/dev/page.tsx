@@ -58,6 +58,7 @@ interface DevConfigResponse {
     maintenanceMessage: string;
     announcementBanner: string;
     idleTimeoutMinutes: number;
+    devUsername?: string;
     updatedAt: string | null;
     updatedBy: string | null;
   };
@@ -68,6 +69,7 @@ interface DevConfigResponse {
     hasValidSupabase: boolean;
   };
   environment: {
+    isVercel?: boolean;
     hasEnvLocal: boolean;
     hasEnvDatabaseApiUrl: boolean;
     hasEnvSyncSecret: boolean;
@@ -76,6 +78,7 @@ interface DevConfigResponse {
     hasEnvServiceRoleKey: boolean;
     portalGateEnabled: boolean;
     usingCustomDevEnv: boolean;
+    canRotateDevUser?: boolean;
     canRotateDevPassword: boolean;
     appUrl: string;
     timezone: string;
@@ -184,7 +187,8 @@ export default function DevConsolePage() {
   const [announcementBanner, setAnnouncementBanner] = useState("");
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(30);
 
-  // Rotasi password dev
+  // Rotasi akun & password dev
+  const [newDevUsername, setNewDevUsername] = useState("");
   const [newDevPassword, setNewDevPassword] = useState("");
   const [confirmDevPassword, setConfirmDevPassword] = useState("");
   const [pwdMessage, setPwdMessage] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
@@ -221,7 +225,7 @@ export default function DevConsolePage() {
 
   const refreshLocalSnapshotStats = useCallback(() => {
     try {
-      const raw = localStorage.getItem("certtrack_portal_db_v1");
+      const raw = localStorage.getItem("certtrack_portal_db_v4");
       if (!raw) {
         setLocalSnapshotStats(null);
         return;
@@ -271,6 +275,7 @@ export default function DevConsolePage() {
       setMaintenanceMessage(cfgJson.config.maintenanceMessage);
       setAnnouncementBanner(cfgJson.config.announcementBanner);
       setIdleTimeoutMinutes(cfgJson.config.idleTimeoutMinutes);
+      setNewDevUsername(cfgJson.config.devUsername || authJson.username || "");
     } catch {
       notifyToast({
         title: "Gagal memuat konfigurasi dev",
@@ -423,17 +428,22 @@ export default function DevConsolePage() {
         payload.supabaseServiceRoleKey = supabaseServiceRoleKey.trim();
       }
       if (options?.includePassword) {
-        if (newDevPassword.length < 10) {
-          setPwdMessage({ tone: "err", text: "Kata sandi dev baru minimal 10 karakter." });
-          setSavingConfig(false);
-          return;
+        if (newDevUsername.trim()) {
+          payload.newDevUsername = newDevUsername.trim().toLowerCase();
         }
-        if (newDevPassword !== confirmDevPassword) {
-          setPwdMessage({ tone: "err", text: "Konfirmasi kata sandi tidak cocok." });
-          setSavingConfig(false);
-          return;
+        if (newDevPassword.length > 0) {
+          if (newDevPassword.length < 10) {
+            setPwdMessage({ tone: "err", text: "Kata sandi dev baru minimal 10 karakter." });
+            setSavingConfig(false);
+            return;
+          }
+          if (newDevPassword !== confirmDevPassword) {
+            setPwdMessage({ tone: "err", text: "Konfirmasi kata sandi tidak cocok." });
+            setSavingConfig(false);
+            return;
+          }
+          payload.newDevPassword = newDevPassword;
         }
-        payload.newDevPassword = newDevPassword;
       }
 
       const res = await fetch("/api/dev/config", {
@@ -616,7 +626,7 @@ export default function DevConsolePage() {
 
   function handleExportLocalSnapshot() {
     try {
-      const raw = localStorage.getItem("certtrack_portal_db_v1");
+      const raw = localStorage.getItem("certtrack_portal_db_v4");
       if (!raw) {
         notifyToast({ title: "Snapshot lokal belum tersedia di browser ini", tone: "warning" });
         return;
@@ -636,12 +646,16 @@ export default function DevConsolePage() {
   async function handleResetLocalSnapshot() {
     const todayWib = getTodayWibDateString(Date.now());
     const fresh = buildInitialSeedSnapshot(todayWib);
-    localStorage.setItem("certtrack_portal_db_v1", JSON.stringify(fresh));
+    localStorage.setItem("certtrack_portal_db_v4", JSON.stringify(fresh));
+    localStorage.removeItem("certtrack_portal_db_v1");
+    localStorage.removeItem("certtrack_portal_db_v2");
+    localStorage.removeItem("certtrack_portal_db_v3");
+    localStorage.removeItem("certtrack_portal_uid_v1");
     refreshLocalSnapshotStats();
     await reloadRuntimeConfig();
     notifyToast({
-      title: "Snapshot lokal direset ke data awal",
-      description: "Data pratinjau customer telah dibangun ulang.",
+      title: "Cache snapshot lokal dikosongkan",
+      description: "Seluruh data cache lokal di browser ini telah dibersihkan (tanpa data dummy).",
       tone: "info",
     });
   }
@@ -865,14 +879,14 @@ export default function DevConsolePage() {
                         e.target.value as "auto" | "bridge" | "supabase" | "local"
                       )
                     }
-                    hint="Auto: Supabase → Web DB Bridge (database-bki.vercel.app) → Lokal."
+                    hint="Auto: Web DB Bridge (database-bki.vercel.app) → Supabase Terpadu → Lokal kosong."
                   >
-                    <option value="auto">Otomatis (Supabase → Bridge Web DB → Lokal)</option>
+                    <option value="auto">Otomatis (Bridge Web DB → Supabase Terpadu → Lokal)</option>
                     <option value="bridge">
                       Web Database Bridge (https://database-bki.vercel.app/)
                     </option>
-                    <option value="supabase">Supabase Live Realtime (Langsung)</option>
-                    <option value="local">Mode Lokal Interaktif (Tanpa koneksi eksternal)</option>
+                    <option value="supabase">Supabase Terpadu Langsung (PostgreSQL + Realtime)</option>
+                    <option value="local">Kosong / Offline (Tanpa Data Dummy &amp; Backend)</option>
                   </Select>
 
                   {/* Bagian 1A: Koneksi ke Web Database (database-bki.vercel.app) */}
@@ -1420,13 +1434,27 @@ export default function DevConsolePage() {
                   ) : (
                     <>
                       <p className="text-xs text-gray-600">
-                        Perbarui kata sandi akun developer (<code className="font-mono">{devUsername}</code>
-                        ). Kata sandi disimpan sebagai hash SHA-256 dan tidak pernah disatukan
-                        dengan akun demo portal.
+                        Kelola user dan kata sandi akun developer (<code className="font-mono">{devUsername}</code>
+                        ). Pada Supabase Terpadu, perubahan runtime tersimpan persisten di{" "}
+                        <code className="font-mono">portal_runtime_config</code> dan tidak pernah
+                        dicampur dengan akun customer.
                       </p>
+                      <Input
+                        label="User / Email Developer"
+                        type="text"
+                        disabled={!data.environment.canRotateDevUser}
+                        placeholder="dev@bki-portal.id"
+                        value={newDevUsername}
+                        onChange={(e) => setNewDevUsername(e.target.value)}
+                        hint={
+                          !data.environment.canRotateDevUser
+                            ? "Dikunci melalui env DEV_ACCESS_USER di Vercel."
+                            : undefined
+                        }
+                      />
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <Input
-                          label="Kata Sandi Dev Baru"
+                          label="Kata Sandi Dev Baru (Opsional)"
                           type="password"
                           placeholder="Minimal 10 karakter"
                           value={newDevPassword}
@@ -1456,7 +1484,7 @@ export default function DevConsolePage() {
                         loading={savingConfig}
                         onClick={() => void handleSaveConfig({ includePassword: true })}
                       >
-                        Perbarui Kata Sandi Dev
+                        Simpan Kredensial Developer
                       </Button>
                     </>
                   )}
@@ -1762,7 +1790,7 @@ export default function DevConsolePage() {
                     leftIcon={<RotateCcw size={14} />}
                     onClick={() => void handleResetLocalSnapshot()}
                   >
-                    Reset Snapshot ke Data Awal
+                    Kosongkan Cache Snapshot Lokal
                   </Button>
                   <Button
                     variant="tertiary"
