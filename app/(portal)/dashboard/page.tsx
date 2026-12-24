@@ -6,14 +6,20 @@ import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   Bell,
+  Building2,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
   ClockAlert,
+  GitBranch,
+  Mail,
+  MapPin,
   OctagonAlert,
+  Phone,
   RefreshCw,
   Table2,
   BarChart3,
+  UserCheck,
 } from "lucide-react";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -48,7 +54,6 @@ export default function DashboardPage() {
     nowMs,
     flashedIds,
     getCertificateType,
-    canRequestRenewal,
     markNotificationRead,
   } = usePortal();
 
@@ -103,6 +108,13 @@ export default function DashboardPage() {
     () => orders.filter((o) => o.status !== "SELESAI" && o.status !== "DIBATALKAN"),
     [orders]
   );
+
+  const profileCompany = useMemo(() => {
+    if (isParentCompany && selectedCompanyId !== "ALL") {
+      return accessibleCompanies.find((c) => c.id === selectedCompanyId) ?? company;
+    }
+    return company;
+  }, [accessibleCompanies, company, isParentCompany, selectedCompanyId]);
 
   const kpiCards: Array<{
     status: CertStatus;
@@ -230,6 +242,121 @@ export default function DashboardPage() {
         ))}
       </section>
 
+      {/* Profil Perusahaan & Kontak PIC terintegrasi di Dashboard */}
+      {profileCompany && (
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--brand-blue-50)] text-[var(--primary)]">
+                <Building2 size={18} />
+              </span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-gray-900">Profil Perusahaan</h2>
+                  <span className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-700 tabular-nums">
+                    {profileCompany.code ?? "CUST-BKI"}
+                  </span>
+                  {profileCompany.parent_company_id ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary)]">
+                      <GitBranch size={11} />
+                      <span>Anak Perusahaan</span>
+                    </span>
+                  ) : isParentCompany ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--success)]">
+                      <GitBranch size={11} />
+                      <span>Perusahaan Induk · {subsidiaries.length} Anak</span>
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-xs text-gray-500">
+                  Identitas entitas, kontak penanggung jawab (PIC), dan Account Officer BKI Komersil
+                </p>
+              </div>
+            </div>
+            <Link href="/my-company">
+              <Button variant="secondary" size="sm" rightIcon={<ArrowRight size={14} />}>
+                Kelola Profil
+              </Button>
+            </Link>
+          </CardHeader>
+          <CardBody className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs sm:text-sm">
+            <div className="space-y-1.5 rounded-[var(--radius-md)] border border-gray-200 bg-gray-50/60 p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                Identitas &amp; Alamat
+              </p>
+              <p className="text-sm font-semibold text-gray-900">{profileCompany.name}</p>
+              <p className="text-xs text-gray-600">
+                {profileCompany.industry ?? "Perusahaan Customer BKI Komersil"}
+              </p>
+              <p className="tabular-nums text-xs text-gray-600">
+                NPWP: <strong className="text-gray-800">{profileCompany.npwp ?? "—"}</strong>
+              </p>
+              <p className="flex items-start gap-1.5 text-xs text-gray-600 pt-0.5">
+                <MapPin size={13} className="mt-0.5 shrink-0 text-gray-400" />
+                <span>
+                  {profileCompany.address ?? "—"}
+                  {profileCompany.city ? `, ${profileCompany.city}` : ""}
+                  {profileCompany.province ? `, ${profileCompany.province}` : ""}
+                </span>
+              </p>
+            </div>
+
+            <div className="space-y-1.5 rounded-[var(--radius-md)] border border-gray-200 bg-white p-3.5">
+              <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--primary)]">
+                <UserCheck size={13} />
+                <span>Penanggung Jawab (PIC)</span>
+              </p>
+              <p className="text-sm font-semibold text-gray-900">
+                {profileCompany.pic_name ?? "Belum diatur"}
+              </p>
+              <p className="text-xs text-gray-500">
+                {profileCompany.pic_title ?? "PIC Perusahaan"}
+              </p>
+              <div className="space-y-1 pt-0.5 text-xs text-gray-700">
+                <p className="flex items-center gap-1.5 truncate">
+                  <Mail size={12} className="shrink-0 text-gray-400" />
+                  <span className="truncate">{profileCompany.pic_email ?? "—"}</span>
+                </p>
+                <p className="tabular-nums flex items-center gap-1.5">
+                  <Phone size={12} className="shrink-0 text-gray-400" />
+                  <span>{profileCompany.pic_whatsapp ?? "—"}</span>
+                </p>
+              </div>
+              {profileCompany.backup_pic_name && (
+                <p className="border-t border-gray-100 pt-1.5 text-[11px] text-gray-500">
+                  PIC Cadangan: <strong className="text-gray-700">{profileCompany.backup_pic_name}</strong>
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--brand-blue-100)] bg-[var(--brand-blue-50)]/45 p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--primary)]">
+                Account Officer BKI Komersil
+              </p>
+              <p className="text-sm font-semibold text-gray-900">
+                {profileCompany.account_officer?.full_name ?? "Tim BKI Komersil Pontianak"}
+              </p>
+              <p className="text-xs text-gray-500">BKI Cabang Komersil Pontianak</p>
+              <div className="space-y-1 pt-0.5 text-xs text-gray-700">
+                <a
+                  href={`mailto:${profileCompany.account_officer?.email ?? "cs@bki.co.id"}`}
+                  className="flex items-center gap-1.5 font-medium text-[var(--primary)] hover:underline truncate"
+                >
+                  <Mail size={12} className="shrink-0" />
+                  <span className="truncate">{profileCompany.account_officer?.email ?? "cs@bki.co.id"}</span>
+                </a>
+                {profileCompany.account_officer?.phone && (
+                  <p className="tabular-nums flex items-center gap-1.5">
+                    <Phone size={12} className="shrink-0 text-gray-400" />
+                    <span>{profileCompany.account_officer.phone}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
       {/* Bagian "Perlu Perhatian" (PRD 6.2 & desain.md 8.2) */}
       <Card>
         <CardHeader>
@@ -260,7 +387,6 @@ export default function DashboardPage() {
               {attentionCerts.map((cert) => {
                 const certType = getCertificateType(cert.certificate_type_id);
                 const daysLeft = diffDaysFromWib(cert.valid_until, todayWib);
-                const allowRenew = canRequestRenewal(cert);
                 const isExpired = daysLeft < 0;
 
                 return (
@@ -316,15 +442,6 @@ export default function DashboardPage() {
                           Detail
                         </Button>
                       </Link>
-                      {allowRenew && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => router.push(`/submission?renew=${cert.id}`)}
-                        >
-                          Ajukan Perpanjangan
-                        </Button>
-                      )}
                     </div>
                   </li>
                 );

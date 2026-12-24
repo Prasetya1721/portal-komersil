@@ -2,7 +2,8 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { Download, Eye, FolderOpen, RotateCcw, Search } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Download, Eye, FolderOpen, RotateCcw, Search, Send } from "lucide-react";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Input";
@@ -17,6 +18,7 @@ import { formatDateTimeWib, formatFileSize } from "@/lib/utils";
 import type { DocCategory } from "@/types/database";
 
 export default function MyDokumenPage() {
+  const router = useRouter();
   const {
     isParentCompany,
     getCompanyName,
@@ -25,6 +27,7 @@ export default function MyDokumenPage() {
     submissions,
     certificateTypes,
     getCertificateType,
+    canRequestRenewal,
     createSignedDocumentUrl,
     notifyToast,
   } = usePortal();
@@ -252,7 +255,7 @@ export default function MyDokumenPage() {
                           Pratinjau
                         </Button>
                         <Button
-                          variant="primary"
+                          variant={cert && canRequestRenewal(cert) ? "secondary" : "primary"}
                           size="sm"
                           loading={busyId === doc.id}
                           leftIcon={<Download size={14} />}
@@ -260,6 +263,16 @@ export default function MyDokumenPage() {
                         >
                           Unduh
                         </Button>
+                        {cert && canRequestRenewal(cert) && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            leftIcon={<Send size={14} />}
+                            onClick={() => router.push(`/submission?renew=${cert.id}`)}
+                          >
+                            Ajukan Perpanjangan
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -292,7 +305,7 @@ export default function MyDokumenPage() {
                   {!cert && sub && <p className="tabular-nums">Submission: {sub.number}</p>}
                   <p className="tabular-nums text-gray-500">{formatDateTimeWib(doc.created_at)}</p>
                 </div>
-                <div className="flex gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <Button
                     variant="secondary"
                     size="sm"
@@ -304,7 +317,7 @@ export default function MyDokumenPage() {
                     Pratinjau
                   </Button>
                   <Button
-                    variant="primary"
+                    variant={cert && canRequestRenewal(cert) ? "secondary" : "primary"}
                     size="sm"
                     className="flex-1"
                     loading={busyId === doc.id}
@@ -313,6 +326,17 @@ export default function MyDokumenPage() {
                   >
                     Unduh
                   </Button>
+                  {cert && canRequestRenewal(cert) && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="w-full"
+                      leftIcon={<Send size={14} />}
+                      onClick={() => router.push(`/submission?renew=${cert.id}`)}
+                    >
+                      Ajukan Perpanjangan
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}
