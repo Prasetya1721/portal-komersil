@@ -55,7 +55,7 @@ const STORAGE_DB_KEY = "certtrack_portal_db_v4";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 menit (PRD 6.1)
+const LOCKOUT_DURATION_MS = 30 * 1000; // 30 detik cooldown percobaan login gagal
 const MAX_FAILED_LOGINS = 5;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB (PRD 6.7)
 const ALLOWED_UPLOAD_MIMES = ["application/pdf", "image/jpeg", "image/png"];
@@ -1466,10 +1466,20 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const currentLock = lockMap[email] ?? { attempts: 0, lockedUntilMs: null };
       const now = Date.now();
       if (currentLock.lockedUntilMs && currentLock.lockedUntilMs > now) {
-        const minsLeft = Math.max(1, Math.ceil((currentLock.lockedUntilMs - now) / 60_000));
+        // Jika tersisa lock lama (> 30 detik dari versi sebelumnya), pangkas otomatis ke batas baru
+        if (currentLock.lockedUntilMs - now > LOCKOUT_DURATION_MS) {
+          currentLock.lockedUntilMs = now + LOCKOUT_DURATION_MS;
+          lockMap[email] = currentLock;
+          try {
+            localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+          } catch {
+            // ignore
+          }
+        }
+        const secsLeft = Math.max(1, Math.ceil((currentLock.lockedUntilMs - now) / 1000));
         return {
           ok: false,
-          error: `Akun dikunci sementara karena percobaan login gagal berulang. Coba lagi dalam ${minsLeft} menit.`,
+          error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${secsLeft} detik.`,
         };
       }
 
@@ -1486,7 +1496,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           // ignore
         }
         if (lockedUntilMs) {
-          return "Terlalu banyak percobaan gagal. Akun dikunci sementara selama 15 menit.";
+          return `Terlalu banyak percobaan gagal. Tunggu ${Math.round(LOCKOUT_DURATION_MS / 1000)} detik sebelum mencoba lagi.`;
         }
         return (
           customError ??
@@ -1601,9 +1611,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           }
 
           if (authRes.status !== 502 && authRes.status !== 503) {
+            const errMsg = authJson?.error ?? "";
+            const isBridgeAuthMismatch =
+              errMsg.toLowerCase().includes("unauthorized portal auth request") ||
+              errMsg.toLowerCase().includes("unauthorized snapshot request") ||
+              authRes.status >= 500;
+            if (isBridgeAuthMismatch) {
+              return { ok: false, error: errMsg || "Gagal memverifikasi Bridge server." };
+            }
             return {
               ok: false,
-              error: recordFailure(authJson?.error),
+              error: recordFailure(errMsg || undefined),
             };
           }
         }
