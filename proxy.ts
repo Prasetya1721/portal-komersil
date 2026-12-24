@@ -2,8 +2,13 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import {
   DEV_SESSION_COOKIE,
+  DEV_UNLOCK_COOKIE,
+  DEV_UNLOCK_MAX_AGE_SECONDS,
+  createDevUnlockToken,
+  getDevStealthPath,
   sanitizeDevNextPath,
   verifyDevSessionToken,
+  verifyDevUnlockToken,
 } from "@/lib/dev-auth";
 import {
   DEMO_SESSION_COOKIE,
@@ -41,6 +46,13 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
   return res;
 }
 
+function applyDevSecurityHeaders(res: NextResponse): NextResponse {
+  applySecurityHeaders(res);
+  res.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  res.headers.set("Cache-Control", "no-store, private, max-age=0");
+  return res;
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
@@ -52,42 +64,78 @@ export async function proxy(request: NextRequest) {
   const devToken = request.cookies.get(DEV_SESSION_COOKIE)?.value;
   const devSession = await verifyDevSessionToken(devToken);
   const hasDevSession = devSession.valid;
+  const stealthPath = getDevStealthPath();
 
-  // 0. Rute khusus Developer (/dev, /dev/login, /api/dev/*) — terpisah dari akun demo & portal customer
+  // Gerbang rahasia Developer (tidak terlihat di UI publik; membuka /dev/login via cookie HttpOnly singkat)
+  if (pathname === stealthPath) {
+    if (hasDevSession) {
+      return applyDevSecurityHeaders(NextResponse.redirect(new URL("/dev", request.url)));
+    }
+    const unlockToken = await createDevUnlockToken();
+    const isHttps =
+      request.headers.get("x-forwarded-proto") === "https" ||
+      request.nextUrl.protocol === "https:";
+    const response = NextResponse.redirect(new URL("/dev/login", request.url));
+    response.cookies.set(DEV_UNLOCK_COOKIE, unlockToken, {
+      httpOnly: true,
+      sameSite: "strict",
+      secure: isHttps,
+      path: "/",
+      maxAge: DEV_UNLOCK_MAX_AGE_SECONDS,
+    });
+    return applyDevSecurityHeaders(response);
+  }
+
+  // 0. Rute khusus Developer (/dev, /dev/login, /api/dev/*) — mengembalikan 404 bila diakses publik tanpa gerbang rahasia
   if (pathname.startsWith("/dev") || pathname.startsWith("/api/dev")) {
+    const devUnlockToken = request.cookies.get(DEV_UNLOCK_COOKIE)?.value;
+    const hasDevUnlock = await verifyDevUnlockToken(devUnlockToken);
+
     if (pathname.startsWith("/api/dev/auth")) {
-      return applySecurityHeaders(NextResponse.next());
+      if (!hasDevUnlock && !hasDevSession) {
+        return applyDevSecurityHeaders(
+          NextResponse.json({ error: "Not found" }, { status: 404 })
+        );
+      }
+      return applyDevSecurityHeaders(NextResponse.next());
     }
 
     if (pathname.startsWith("/api/dev/")) {
       if (!hasDevSession) {
-        return applySecurityHeaders(
-          NextResponse.json(
-            { error: "Akses developer diperlukan. Silakan masuk di /dev/login." },
-            { status: 401 }
-          )
+        return applyDevSecurityHeaders(
+          NextResponse.json({ error: "Not found" }, { status: 404 })
         );
       }
-      return applySecurityHeaders(NextResponse.next());
+      return applyDevSecurityHeaders(NextResponse.next());
     }
 
     if (pathname.startsWith("/dev/login")) {
       if (hasDevSession) {
         const target = sanitizeDevNextPath(request.nextUrl.searchParams.get("next"));
-        return applySecurityHeaders(NextResponse.redirect(new URL(target, request.url)));
+        return applyDevSecurityHeaders(NextResponse.redirect(new URL(target, request.url)));
       }
-      return applySecurityHeaders(NextResponse.next());
+      if (!hasDevUnlock) {
+        return applySecurityHeaders(
+          NextResponse.rewrite(new URL("/_not-found", request.url), { status: 404 })
+        );
+      }
+      return applyDevSecurityHeaders(NextResponse.next());
     }
 
     if (!hasDevSession) {
-      const loginUrl = request.nextUrl.clone();
-      loginUrl.pathname = "/dev/login";
-      const target = `${pathname}${search}`;
-      loginUrl.search = target && target !== "/dev" ? `?next=${encodeURIComponent(target)}` : "";
-      return applySecurityHeaders(NextResponse.redirect(loginUrl));
+      if (hasDevUnlock) {
+        const loginUrl = request.nextUrl.clone();
+        loginUrl.pathname = "/dev/login";
+        const target = `${pathname}${search}`;
+        loginUrl.search = target && target !== "/dev" ? `?next=${encodeURIComponent(target)}` : "";
+        return applyDevSecurityHeaders(NextResponse.redirect(loginUrl));
+      }
+      return applySecurityHeaders(
+        NextResponse.rewrite(new URL("/_not-found", request.url), { status: 404 })
+      );
     }
 
-    return applySecurityHeaders(NextResponse.next());
+    return applyDevSecurityHeaders(NextResponse.next());
   }
 
   // 0.5 Mode Pemeliharaan Web (dapat diatur dev dari /dev; sesi dev tetap dapat meninjau portal)

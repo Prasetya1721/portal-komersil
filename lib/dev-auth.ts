@@ -1,9 +1,13 @@
 export const DEV_SESSION_COOKIE = "bki-dev-session";
+export const DEV_UNLOCK_COOKIE = "bki-dev-unlock";
 export const DEV_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8; // 8 jam
+export const DEV_UNLOCK_MAX_AGE_SECONDS = 60 * 15; // 15 menit untuk menyelesaikan login dev
 
 const DEFAULT_DEV_USER = "dev@bki-portal.id";
-const DEFAULT_DEV_PASSWORD = "BkiDev#2026!Portal";
-const DEFAULT_DEV_SECRET = "bki-komersil-dev-hmac-secret-2026";
+const DEFAULT_DEV_PASSWORD = "BkiDev!9xQ#2026Portal$";
+const DEFAULT_DEV_ACCESS_KEY = "BKI-OPS-7Q9X-4M2K";
+const DEFAULT_DEV_STEALTH_PATH = "/ops-bki-sys-7q9x";
+const DEFAULT_DEV_SECRET = "bki-komersil-dev-hmac-secret-2026-hardened";
 
 const encoder = new TextEncoder();
 
@@ -19,6 +23,16 @@ function getDevPassword(): string {
   return process.env.DEV_ACCESS_PASSWORD?.trim() || DEFAULT_DEV_PASSWORD;
 }
 
+export function getDevAccessKey(): string {
+  return process.env.DEV_ACCESS_KEY?.trim() || DEFAULT_DEV_ACCESS_KEY;
+}
+
+export function getDevStealthPath(): string {
+  const raw = process.env.DEV_ROUTE_SLUG?.trim() || DEFAULT_DEV_STEALTH_PATH;
+  const normalized = raw.startsWith("/") ? raw : `/${raw}`;
+  return normalized.replace(/\/+$/, "") || DEFAULT_DEV_STEALTH_PATH;
+}
+
 function getDevSecret(): string {
   return (
     process.env.DEV_ACCESS_SECRET?.trim() ||
@@ -28,7 +42,12 @@ function getDevSecret(): string {
 }
 
 export function isUsingCustomDevEnv(): boolean {
-  return Boolean(process.env.DEV_ACCESS_USER?.trim() || process.env.DEV_ACCESS_PASSWORD?.trim());
+  return Boolean(
+    process.env.DEV_ACCESS_USER?.trim() ||
+      process.env.DEV_ACCESS_PASSWORD?.trim() ||
+      process.env.DEV_ACCESS_KEY?.trim() ||
+      process.env.DEV_ROUTE_SLUG?.trim()
+  );
 }
 
 function toHex(bytes: Uint8Array): string {
@@ -73,35 +92,64 @@ async function signPayload(payload: string, secret: string): Promise<string> {
 export async function verifyDevCredentials(
   usernameInput: string,
   passwordInput: string,
+  accessKeyInput: string,
   runtimePasswordHash?: string | null,
   runtimeUsername?: string | null
 ): Promise<boolean> {
   const normalizedInputUser = usernameInput.trim().toLowerCase();
   const expectedUser = getDevUsername(runtimeUsername).toLowerCase();
-  if (!normalizedInputUser || !passwordInput) return false;
+  const trimmedKey = accessKeyInput.trim();
+  if (!normalizedInputUser || !passwordInput || !trimmedKey) return false;
 
-  const [userA, userB] = await Promise.all([
+  const [userA, userB, keyA, keyB] = await Promise.all([
     sha256(normalizedInputUser),
     sha256(expectedUser),
+    sha256(trimmedKey),
+    sha256(getDevAccessKey()),
   ]);
-  if (!constantTimeEqual(userA, userB)) return false;
+  const userValid = constantTimeEqual(userA, userB);
+  const keyValid = constantTimeEqual(keyA, keyB);
 
   const envPwd = process.env.DEV_ACCESS_PASSWORD?.trim();
+  let pwdValid = false;
   if (!envPwd && runtimePasswordHash) {
     const [pwdA, expectedHashBytes] = await Promise.all([
       sha256(passwordInput),
       Promise.resolve(fromHex(runtimePasswordHash)),
     ]);
-    if (!expectedHashBytes) return false;
-    return constantTimeEqual(pwdA, expectedHashBytes);
+    pwdValid = expectedHashBytes ? constantTimeEqual(pwdA, expectedHashBytes) : false;
+  } else {
+    const [pwdA, pwdB] = await Promise.all([sha256(passwordInput), sha256(getDevPassword())]);
+    pwdValid = constantTimeEqual(pwdA, pwdB);
   }
 
-  const [pwdA, pwdB] = await Promise.all([sha256(passwordInput), sha256(getDevPassword())]);
-  return constantTimeEqual(pwdA, pwdB);
+  return userValid && keyValid && pwdValid;
 }
 
 export async function hashDevPassword(password: string): Promise<string> {
   return toHex(await sha256(password));
+}
+
+export async function createDevUnlockToken(): Promise<string> {
+  const secret = getDevSecret();
+  const expiresAt = Date.now() + DEV_UNLOCK_MAX_AGE_SECONDS * 1000;
+  const nonce = new Uint8Array(16);
+  crypto.getRandomValues(nonce);
+  const payload = `unlock.${expiresAt}.${toHex(nonce)}`;
+  const sig = await signPayload(payload, secret);
+  return `${payload}.${sig}`;
+}
+
+export async function verifyDevUnlockToken(token: string | undefined): Promise<boolean> {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== "unlock") return false;
+  const [prefix, expiresStr, nonce, sig] = parts;
+  const expiresAt = Number(expiresStr);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return false;
+  const secret = getDevSecret();
+  const expectedSig = await signPayload(`${prefix}.${expiresStr}.${nonce}`, secret);
+  return constantTimeEqual(encoder.encode(sig), encoder.encode(expectedSig));
 }
 
 export async function createDevSessionToken(username: string): Promise<string> {

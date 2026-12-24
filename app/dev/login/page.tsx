@@ -1,9 +1,8 @@
 "use client";
 
 import React, { Suspense, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Eye, EyeOff, Lock, ShieldAlert, Terminal, User } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Lock, ShieldAlert, ShieldCheck, Terminal, User } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
 import { Button } from "@/components/ui/Button";
 
@@ -20,15 +19,17 @@ function DevLoginForm() {
   const searchParams = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [accessKey, setAccessKey] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showKey, setShowKey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    if (!username.trim() || !password) {
-      setError("Masukkan user dev dan kata sandi.");
+    if (!username.trim() || !password || !accessKey.trim()) {
+      setError("Masukkan user, kata sandi, dan kunci akses developer.");
       return;
     }
 
@@ -37,12 +38,16 @@ function DevLoginForm() {
       const res = await fetch("/api/dev/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          accessKey: accessKey.trim(),
+        }),
       });
 
       if (!res.ok) {
         const payload = await res.json().catch(() => null);
-        setError(payload?.error ?? "Kredensial developer tidak valid.");
+        setError(payload?.error ?? "Autentikasi developer ditolak.");
         setLoading(false);
         return;
       }
@@ -51,7 +56,7 @@ function DevLoginForm() {
       router.push(target);
       router.refresh();
     } catch {
-      setError("Gagal menghubungi layanan autentikasi dev.");
+      setError("Gagal menghubungi layanan autentikasi terisolasi.");
       setLoading(false);
     }
   }
@@ -61,22 +66,18 @@ function DevLoginForm() {
       <div className="mb-5 flex items-center justify-between">
         <div className="inline-flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300">
           <Terminal size={13} />
-          <span>Konsol Developer Terisolasi</span>
+          <span>Konsol Privat Terisolasi</span>
         </div>
-        <Link
-          href="/login"
-          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white"
-        >
-          <ArrowLeft size={13} />
-          <span>Portal</span>
-        </Link>
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+          <ShieldCheck size={13} />
+          <span>Stealth Gate</span>
+        </span>
       </div>
 
-      <h1 className="text-xl font-semibold text-white">Masuk Akses Developer</h1>
+      <h1 className="text-xl font-semibold text-white">Autentikasi Developer</h1>
       <p className="mt-1 text-xs leading-relaxed text-slate-400">
-        Gunakan akun khusus pengembang untuk mengelola web, pemeliharaan, dan koneksi realtime
-        dengan database portal. Akun ini terpisah sepenuhnya dari akun demo maupun pengguna
-        customer.
+        Jalur manajemen sistem privat terpisah dari portal publik untuk konfigurasi web, API,
+        dan pemeliharaan.
       </p>
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
@@ -91,9 +92,9 @@ function DevLoginForm() {
             <input
               id="dev-username"
               type="text"
-              autoComplete="username"
+              autoComplete="off"
               required
-              placeholder="Masukkan user dev"
+              placeholder="User developer"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="w-full rounded-[var(--radius-md)] border border-slate-700 bg-slate-950 py-2.5 pr-3 pl-9 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
@@ -112,7 +113,7 @@ function DevLoginForm() {
             <input
               id="dev-password"
               type={showPassword ? "text" : "password"}
-              autoComplete="current-password"
+              autoComplete="off"
               required
               placeholder="••••••••••••"
               value={password}
@@ -126,6 +127,35 @@ function DevLoginForm() {
               className="absolute right-2.5 p-1.5 text-slate-400 hover:text-white cursor-pointer"
             >
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="dev-access-key" className="block text-xs font-medium text-slate-200">
+            Kunci Akses Developer (Access Key)
+          </label>
+          <div className="relative flex items-center">
+            <span className="pointer-events-none absolute left-3 text-slate-400">
+              <KeyRound size={16} />
+            </span>
+            <input
+              id="dev-access-key"
+              type={showKey ? "text" : "password"}
+              autoComplete="off"
+              required
+              placeholder="Kunci akses privat"
+              value={accessKey}
+              onChange={(e) => setAccessKey(e.target.value)}
+              className="w-full rounded-[var(--radius-md)] border border-slate-700 bg-slate-950 py-2.5 pr-10 pl-9 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((v) => !v)}
+              aria-label={showKey ? "Sembunyikan kunci akses" : "Tampilkan kunci akses"}
+              className="absolute right-2.5 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+            >
+              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
         </div>
@@ -145,18 +175,12 @@ function DevLoginForm() {
           variant="primary"
           size="lg"
           loading={loading}
-          loadingText="Memverifikasi sesi dev…"
+          loadingText="Memverifikasi…"
           className="w-full"
         >
-          Masuk ke Konsol Dev
+          Masuk ke Konsol
         </Button>
       </form>
-
-      <div className="mt-5 rounded-[var(--radius-sm)] border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-[11px] text-slate-400">
-        Kredensial dapat dikelola lewat environment server (<code className="text-slate-200">DEV_ACCESS_USER</code>{" "}
-        &amp; <code className="text-slate-200">DEV_ACCESS_PASSWORD</code>) dan tidak digabungkan dengan
-        daftar akun pratinjau demo.
-      </div>
     </div>
   );
 }

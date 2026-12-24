@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Wrench } from "lucide-react";
 import { EndorserLogos, Logo } from "@/components/brand/Logo";
@@ -24,12 +23,6 @@ export default function MaintenancePage() {
       >
         <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between px-4 sm:px-6">
           <Logo variant="white" size="sm" showBranchTag />
-          <Link
-            href="/dev/login"
-            className="text-xs font-medium text-white/75 hover:text-white underline"
-          >
-            Akses Dev
-          </Link>
         </div>
       </header>
 

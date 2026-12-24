@@ -1,11 +1,14 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   DEV_SESSION_COOKIE,
   DEV_SESSION_MAX_AGE_SECONDS,
+  DEV_UNLOCK_COOKIE,
   createDevSessionToken,
   getDevUsername,
   isUsingCustomDevEnv,
   verifyDevCredentials,
+  verifyDevUnlockToken,
 } from "@/lib/dev-auth";
 import { getActiveDevSession } from "@/lib/dev-session-server";
 import {
@@ -30,25 +33,35 @@ function getClientKey(request: Request, username: string): string {
 
 export async function GET() {
   const session = await getActiveDevSession();
+  if (!session.authenticated) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
   const runtime = await hydrateDevRuntimeConfigFromSupabase();
   return NextResponse.json({
-    authenticated: session.authenticated,
+    authenticated: true,
     username: session.username ?? null,
     usingCustomEnv: isUsingCustomDevEnv(),
-    configuredUsername: session.authenticated
-      ? getDevUsername(runtime.devUsername)
-      : undefined,
+    configuredUsername: getDevUsername(runtime.devUsername),
   });
 }
 
 export async function POST(request: Request) {
+  const cookieStore = await cookies();
+  const unlockValid = await verifyDevUnlockToken(cookieStore.get(DEV_UNLOCK_COOKIE)?.value);
+  const existingSession = await getActiveDevSession();
+
+  if (!unlockValid && !existingSession.authenticated) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
   const body = await request.json().catch(() => null);
   const username = typeof body?.username === "string" ? body.username.trim() : "";
   const password = typeof body?.password === "string" ? body.password : "";
+  const accessKey = typeof body?.accessKey === "string" ? body.accessKey.trim() : "";
 
-  if (!username || !password) {
+  if (!username || !password || !accessKey) {
     return NextResponse.json(
-      { error: "Masukkan user dev dan kata sandi." },
+      { error: "Seluruh bidang autentikasi developer wajib diisi." },
       { status: 400 }
     );
   }
@@ -59,7 +72,7 @@ export async function POST(request: Request) {
   if (lock?.lockedUntilMs && lock.lockedUntilMs > now) {
     const mins = Math.max(1, Math.ceil((lock.lockedUntilMs - now) / 60_000));
     return NextResponse.json(
-      { error: `Akses dev dikunci sementara karena percobaan gagal berulang. Coba lagi dalam ${mins} menit.` },
+      { error: `Akses dikunci sementara. Coba kembali dalam ${mins} menit.` },
       { status: 429 }
     );
   }
@@ -70,6 +83,7 @@ export async function POST(request: Request) {
   const valid = await verifyDevCredentials(
     username,
     password,
+    accessKey,
     runtime.devPasswordHash,
     runtime.devUsername
   );
@@ -80,11 +94,14 @@ export async function POST(request: Request) {
     const lockedUntilMs = attempts >= MAX_ATTEMPTS ? now + LOCK_DURATION_MS : null;
     devLoginAttempts.set(key, { attempts, lockedUntilMs });
 
+    // Penundaan kecil konstan untuk memperlambat enumerasi / brute-force
+    await new Promise((r) => setTimeout(r, 350));
+
     return NextResponse.json(
       {
         error: lockedUntilMs
-          ? "Terlalu banyak percobaan gagal. Akses dev dikunci 15 menit."
-          : `User atau kata sandi dev tidak sesuai. (${MAX_ATTEMPTS - attempts} percobaan tersisa)`,
+          ? "Terlalu banyak percobaan gagal. Akses dikunci 15 menit."
+          : "Kredensial developer tidak valid.",
       },
       { status: 401 }
     );
@@ -103,7 +120,7 @@ export async function POST(request: Request) {
 
   response.cookies.set(DEV_SESSION_COOKIE, token, {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "strict",
     secure: isHttps,
     path: "/",
     maxAge: DEV_SESSION_MAX_AGE_SECONDS,
@@ -115,5 +132,6 @@ export async function POST(request: Request) {
 export async function DELETE() {
   const response = NextResponse.json({ ok: true });
   response.cookies.delete(DEV_SESSION_COOKIE);
+  response.cookies.delete(DEV_UNLOCK_COOKIE);
   return response;
 }

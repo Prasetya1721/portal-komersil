@@ -31,9 +31,11 @@ NEXT_PUBLIC_SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...
 SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...
 
-# 3. Akun Developer Khusus untuk Mengatur Web & API (/dev/login)
+# 3. Akun Developer Khusus untuk Mengatur Web & API (Akses Tersembunyi / Stealth Gate)
+DEV_ROUTE_SLUG=/ops-bki-sys-ganti-rahasia-anda
 DEV_ACCESS_USER=dev@bki-portal.id
 DEV_ACCESS_PASSWORD=<password_kuat_minimal_12_karakter>
+DEV_ACCESS_KEY=<kunci_akses_privat_developer>
 DEV_ACCESS_SECRET=<string_acak_minimal_32_karakter>
 
 # 4. URL & Zona Waktu Portal
@@ -43,13 +45,14 @@ NEXT_PUBLIC_TIMEZONE=Asia/Pontianak
 
 > [!IMPORTANT]
 > - Seluruh akun dummy dan data dummy telah dikosongkan. Customer hanya bisa masuk menggunakan akun resmi yang dibuat/diundang di tabel `portal_users` melalui Portal Database (`/dev` atau admin perusahaan).
-> - Jika `DEV_ACCESS_USER` / `DEV_ACCESS_PASSWORD` tidak diisi, default lokal memakai `dev@bki-portal.id` / `BkiDev#2026!Portal` — **wajib ganti lewat Vercel Environment Variables** sebelum dipakai produksi.
+> - **Keamanan Stealth Dev:** Tautan konsol developer tidak ditampilkan di halaman publik (`/login` maupun `/pemeliharaan`). Akses langsung ke `/dev`, `/dev/login`, atau `/api/dev/*` tanpa sesi/gerbang rahasia akan membalas **404 Not Found**.
+> - **Default lokal** *(bila env Vercel belum disetel)*: Stealth Path `/ops-bki-sys-7q9x` · User `dev@bki-portal.id` · Password `BkiDev!9xQ#2026Portal$` · Access Key `BKI-OPS-7Q9X-4M2K`. **Wajib ganti seluruhnya lewat Vercel Environment Variables** sebelum dipakai produksi.
 
 ---
 
-## 3. Pengaturan Web & API oleh Developer (`/dev`)
+## 3. Pengaturan Web & API oleh Developer (Akses Tersembunyi)
 
-1. Buka **`https://portal-perusahaan-anda.vercel.app/dev/login`** dan masuk memakai akun Developer (`DEV_ACCESS_USER` & `DEV_ACCESS_PASSWORD`).
+1. Buka jalur rahasia **`https://portal-perusahaan-anda.vercel.app/<DEV_ROUTE_SLUG>`** (default `/ops-bki-sys-7q9x`) untuk membuka gerbang privat developer (memasang cookie `HttpOnly; SameSite=Strict` berdurasi 15 menit lalu mengarahkan ke form login privat), kemudian masuk memakai **`DEV_ACCESS_USER`**, **`DEV_ACCESS_PASSWORD`**, dan **`DEV_ACCESS_KEY`**.
 2. Di Konsol Developer (`/dev`), Developer dapat mengatur:
    - **Sumber Data & API (Tab `Koneksi Database`):**
      - **Otomatis / Bridge:** terhubung realtime via Webhook + SSE + Snapshot ke `BKI_DATABASE_API_URL` (`database-bki.vercel.app`), lengkap dengan autentikasi MFA TOTP, monitor akun online, unggah/unduh dokumen fisik, dan alur Permintaan → PO → Order → Sertifikat.

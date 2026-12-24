@@ -620,7 +620,7 @@ export default function DevConsolePage() {
   async function handleDevLogout() {
     disconnectRealtimeMonitor();
     await fetch("/api/dev/auth", { method: "DELETE" }).catch(() => undefined);
-    router.push("/dev/login");
+    router.push("/login");
     router.refresh();
   }
 
