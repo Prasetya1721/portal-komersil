@@ -237,8 +237,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                         type="button"
                         onClick={() => {
                           void markNotificationRead(n.id);
-                          setNotifOpen(false);
-                          if (n.link) router.push(n.link);
+                          if (n.link) {
+                            setNotifOpen(false);
+                            router.push(n.link);
+                          }
                         }}
                         className={cn(
                           "flex w-full flex-col items-start gap-0.5 px-4 py-3 text-left transition-colors hover:bg-[var(--brand-blue-50)] cursor-pointer",

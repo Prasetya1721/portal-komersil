@@ -54,7 +54,49 @@ import { ToastViewport, type ToastItem } from "@/components/ui/Toast";
 const STORAGE_DB_KEY = "certtrack_portal_db_v4";
 const STORAGE_USER_KEY = "certtrack_portal_uid_v1";
 const STORAGE_LOCKOUT_KEY = "certtrack_portal_lockout_v1";
+const STORAGE_NOTIF_READ_KEY = "certtrack_portal_notif_reads_v1";
 const BROADCAST_CHANNEL = "certtrack-portal-realtime-v1";
+
+function readNotifReadMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_NOTIF_READ_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveNotifReadEntries(entries: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const merged = { ...readNotifReadMap(), ...entries };
+    // Batasi maksimal 500 entri terbaru agar localStorage tetap ringan
+    const keys = Object.keys(merged);
+    if (keys.length > 500) {
+      for (const k of keys.slice(0, keys.length - 500)) {
+        delete merged[k];
+      }
+    }
+    localStorage.setItem(STORAGE_NOTIF_READ_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeNotifReads(
+  remoteNotifs: PortalNotification[],
+  prevNotifs?: PortalNotification[]
+): PortalNotification[] {
+  const localMap = readNotifReadMap();
+  const prevMap = new Map((prevNotifs ?? []).map((n) => [n.id, n.read_at]));
+  return remoteNotifs.map((n) => {
+    const readAt = n.read_at || prevMap.get(n.id) || localMap[n.id] || null;
+    return readAt && !n.read_at ? { ...n, read_at: readAt } : n;
+  });
+}
 const LOCKOUT_DURATION_MS = 30 * 1000; // 30 detik cooldown percobaan login gagal
 const MAX_FAILED_LOGINS = 5;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB (PRD 6.7)
@@ -436,6 +478,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const tMap = new Map(loadedDb.certificateTypes.map((t) => [t.id, t]));
       loadedDb = {
         ...loadedDb,
+        notifications: mergeNotifReads(loadedDb.notifications ?? []),
         certificates: loadedDb.certificates.map((c) => ({
           ...c,
           status: computeExpectedCertStatus(
@@ -495,7 +538,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             snapshot?: LocalDatabaseSnapshot;
           };
           if (unifiedJson.ok && unifiedJson.snapshot && unifiedJson.activeUserId) {
-            setDb(unifiedJson.snapshot);
+            const mergedSnap: LocalDatabaseSnapshot = {
+              ...unifiedJson.snapshot,
+              notifications: mergeNotifReads(unifiedJson.snapshot.notifications ?? []),
+            };
+            setDb(mergedSnap);
             setActiveUserId(unifiedJson.activeUserId);
             setConnectionState(navigator.onLine ? "live" : "offline");
             return true;
@@ -650,7 +697,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       })),
       orders: mappedOrders,
       orderHistory: (historyRes.data ?? []) as OrderStatusHistoryEntry[],
-      notifications: (notifRes.data ?? []) as PortalNotification[],
+      notifications: mergeNotifReads((notifRes.data ?? []) as PortalNotification[]),
       changeRequests: (ccrRes.data ?? []) as CompanyChangeRequest[],
       securityLogs: {},
       passwords: {},
@@ -679,7 +726,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       const snap = json.snapshot;
       setDb((prev) => {
-        if (!prev) return snap;
+        if (!prev) {
+          return {
+            ...snap,
+            notifications: mergeNotifReads(snap.notifications ?? []),
+          };
+        }
         const remoteSubIds = new Set(snap.submissions.map((s) => s.id));
         const localDrafts = prev.submissions.filter(
           (s) => s.status === "DRAF" && !remoteSubIds.has(s.id)
@@ -709,6 +761,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           submissions: [...localDrafts, ...snap.submissions],
           documents: [...localPreservedDocs, ...snap.documents],
           orders: mergedOrders,
+          notifications: mergeNotifReads(snap.notifications ?? [], prev.notifications),
         };
       });
 
@@ -3147,22 +3200,38 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (!currentUser) return;
       const nowIso = new Date().toISOString();
       const target = notifications.find((n) => n.id === notifId);
-      if (isSupabaseMode) {
-        const supabase = getSupabaseBrowserClient();
-        await supabase?.from("notifications").update({ read_at: nowIso }).eq("id", notifId);
-      }
+      const effectiveReadAt = target?.read_at || nowIso;
+
+      saveNotifReadEntries({ [notifId]: effectiveReadAt });
+
       persistSnapshot((prev) => ({
         ...prev,
         notifications: prev.notifications.map((n) =>
-          n.id === notifId && n.user_id === currentUser.id ? { ...n, read_at: n.read_at ?? nowIso } : n
+          n.id === notifId ? { ...n, read_at: n.read_at || effectiveReadAt } : n
         ),
         reminders:
           target?.entity === "certificates" && target.entity_id
             ? prev.reminders.map((r) =>
-                r.certificate_id === target.entity_id && !r.read_at ? { ...r, read_at: nowIso } : r
+                r.certificate_id === target.entity_id && !r.read_at
+                  ? { ...r, read_at: effectiveReadAt }
+                  : r
               )
             : prev.reminders,
       }));
+
+      if (isSupabaseMode) {
+        const supabase = getSupabaseBrowserClient();
+        const { data: authData } = (await supabase?.auth.getUser()) ?? { data: { user: null } };
+        if (authData?.user && supabase) {
+          await supabase.from("notifications").update({ read_at: effectiveReadAt }).eq("id", notifId);
+        } else {
+          await fetch("/api/supabase-portal/notifications", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: notifId }),
+          }).catch(() => null);
+        }
+      }
     },
     [currentUser, isSupabaseMode, notifications, persistSnapshot]
   );
@@ -3170,21 +3239,45 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const markAllNotificationsRead = useCallback(async () => {
     if (!currentUser) return;
     const nowIso = new Date().toISOString();
-    if (isSupabaseMode) {
-      const supabase = getSupabaseBrowserClient();
-      await supabase
-        ?.from("notifications")
-        .update({ read_at: nowIso })
-        .eq("user_id", currentUser.id)
-        .is("read_at", null);
+    const readEntries: Record<string, string> = {};
+    const targetIds = new Set<string>();
+    for (const n of notifications) {
+      targetIds.add(n.id);
+      if (!n.read_at) {
+        readEntries[n.id] = nowIso;
+      }
     }
+    if (Object.keys(readEntries).length > 0) {
+      saveNotifReadEntries(readEntries);
+    }
+
     persistSnapshot((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) =>
-        n.user_id === currentUser.id && !n.read_at ? { ...n, read_at: nowIso } : n
+        (targetIds.has(n.id) || n.user_id === currentUser.id) && !n.read_at
+          ? { ...n, read_at: nowIso }
+          : n
       ),
     }));
-  }, [currentUser, isSupabaseMode, persistSnapshot]);
+
+    if (isSupabaseMode) {
+      const supabase = getSupabaseBrowserClient();
+      const { data: authData } = (await supabase?.auth.getUser()) ?? { data: { user: null } };
+      if (authData?.user && supabase) {
+        await supabase
+          .from("notifications")
+          .update({ read_at: nowIso })
+          .eq("user_id", currentUser.id)
+          .is("read_at", null);
+      } else {
+        await fetch("/api/supabase-portal/notifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ all: true }),
+        }).catch(() => null);
+      }
+    }
+  }, [currentUser, isSupabaseMode, notifications, persistSnapshot]);
 
   const refreshData = useCallback(async () => {
     setConnectionState("reconnecting");
