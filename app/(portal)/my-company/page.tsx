@@ -38,12 +38,10 @@ export default function MyCompanyPage() {
     company,
     parentCompany,
     subsidiaries,
-    canManageSubsidiaries,
     setSelectedCompanyId,
     getCompanyCertSummary,
     companyUsers,
     changeRequests,
-    createSubsidiaryCompany,
     updatePicContactWithOtp,
     proposeCompanyLegalChange,
     updateReminderPreferences,
@@ -100,28 +98,12 @@ export default function MyCompanyPage() {
   const [inviteError, setInviteError] = useState("");
   const [generatedInviteToken, setGeneratedInviteToken] = useState<string | null>(null);
 
-  // Modal Tambah Anak Perusahaan
-  const [subModalOpen, setSubModalOpen] = useState(false);
-  const [subForm, setSubForm] = useState({
-    name: "",
-    code: "",
-    npwp: "",
-    city: "",
-    industry: "",
-    address: "",
-    pic_name: "",
-    pic_email: "",
-    pic_whatsapp: "",
-  });
-  const [subError, setSubError] = useState("");
-  const [subSaving, setSubSaving] = useState(false);
-
   useEffect(() => {
-    const anyModal = picModalOpen || legalModalOpen || inviteOpen || subModalOpen;
+    const anyModal = picModalOpen || legalModalOpen || inviteOpen;
     if (!anyModal) return;
     setFormEditing(true);
     return () => setFormEditing(false);
-  }, [picModalOpen, legalModalOpen, inviteOpen, subModalOpen, setFormEditing]);
+  }, [picModalOpen, legalModalOpen, inviteOpen, setFormEditing]);
 
   if (!company || !currentUser) return null;
 
@@ -280,30 +262,6 @@ export default function MyCompanyPage() {
       title: "Undangan pengguna dibuat",
       description: "Tautan aktivasi sekali pakai berlaku selama 7 hari.",
       tone: "success",
-    });
-  }
-
-  async function handleCreateSubsidiary(e: React.FormEvent) {
-    e.preventDefault();
-    setSubError("");
-    setSubSaving(true);
-    const res = await createSubsidiaryCompany(subForm);
-    setSubSaving(false);
-    if (!res.ok) {
-      setSubError(res.error ?? "Gagal menambahkan anak perusahaan.");
-      return;
-    }
-    setSubModalOpen(false);
-    setSubForm({
-      name: "",
-      code: "",
-      npwp: "",
-      city: "",
-      industry: "",
-      address: "",
-      pic_name: "",
-      pic_email: "",
-      pic_whatsapp: "",
     });
   }
 
@@ -556,22 +514,10 @@ export default function MyCompanyPage() {
                 </h2>
                 <p className="text-xs text-gray-500">
                   Setiap anak perusahaan memiliki sertifikat dan akun PIC sendiri, dan seluruhnya
-                  terpantau oleh perusahaan induk ({company.name}).
+                  terpantau oleh perusahaan induk ({company.name}). Penambahan sub / anak perusahaan
+                  hanya dilakukan oleh BKI.
                 </p>
               </div>
-              {canManageSubsidiaries && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  leftIcon={<Plus size={15} />}
-                  onClick={() => {
-                    setSubError("");
-                    setSubModalOpen(true);
-                  }}
-                >
-                  Tambah Anak Perusahaan
-                </Button>
-              )}
             </CardHeader>
             <CardBody>
               {subsidiaries.length === 0 ? (
@@ -934,88 +880,6 @@ export default function MyCompanyPage() {
           </CardBody>
         </Card>
       )}
-
-      {/* DIALOG 4: TAMBAH ANAK PERUSAHAAN */}
-      <Dialog
-        open={subModalOpen}
-        onClose={() => setSubModalOpen(false)}
-        title="Tambah Sub / Anak Perusahaan"
-        description="Anak perusahaan akan memiliki sertifikat sendiri dan otomatis terpantau oleh perusahaan induk."
-      >
-        <form onSubmit={handleCreateSubsidiary} className="space-y-3.5" noValidate>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Input
-              label="Nama Anak Perusahaan"
-              required
-              placeholder="Mis. PT Sawit Borneo Plasma"
-              value={subForm.name}
-              onChange={(e) => setSubForm({ ...subForm, name: e.target.value })}
-            />
-            <Input
-              label="Kode Customer (Opsional)"
-              placeholder="CUST-PTK-0142-C"
-              value={subForm.code}
-              onChange={(e) => setSubForm({ ...subForm, code: e.target.value })}
-            />
-            <Input
-              label="Kota / Kabupaten"
-              placeholder="Kubu Raya / Pontianak"
-              value={subForm.city}
-              onChange={(e) => setSubForm({ ...subForm, city: e.target.value })}
-            />
-            <Input
-              label="NPWP (Opsional)"
-              value={subForm.npwp}
-              onChange={(e) => setSubForm({ ...subForm, npwp: e.target.value })}
-            />
-          </div>
-          <Input
-            label="Bidang Usaha"
-            placeholder="Mis. Pengolahan & Penyimpanan CPO"
-            value={subForm.industry}
-            onChange={(e) => setSubForm({ ...subForm, industry: e.target.value })}
-          />
-          <Textarea
-            label="Alamat Lengkap"
-            rows={2}
-            value={subForm.address}
-            onChange={(e) => setSubForm({ ...subForm, address: e.target.value })}
-          />
-          <div className="grid grid-cols-1 gap-3 border-t border-gray-200 pt-3 sm:grid-cols-3">
-            <Input
-              label="Nama PIC Anak"
-              required
-              value={subForm.pic_name}
-              onChange={(e) => setSubForm({ ...subForm, pic_name: e.target.value })}
-            />
-            <Input
-              label="Email PIC (Akun Admin)"
-              type="email"
-              required
-              value={subForm.pic_email}
-              onChange={(e) => setSubForm({ ...subForm, pic_email: e.target.value })}
-            />
-            <Input
-              label="WhatsApp PIC"
-              value={subForm.pic_whatsapp}
-              onChange={(e) => setSubForm({ ...subForm, pic_whatsapp: e.target.value })}
-            />
-          </div>
-          {subError && (
-            <p role="alert" className="text-xs text-[var(--danger)]">
-              {subError}
-            </p>
-          )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setSubModalOpen(false)}>
-              Batal
-            </Button>
-            <Button type="submit" variant="primary" loading={subSaving}>
-              Simpan Anak Perusahaan
-            </Button>
-          </div>
-        </form>
-      </Dialog>
 
       {/* DIALOG 1: UBAH KONTAK PIC + OTP */}
       <Dialog
