@@ -161,6 +161,7 @@ export interface ClientRuntimeConfig {
   announcementBanner: string;
   idleTimeoutMinutes: number;
   updatedAt: string | null;
+  isDevSession?: boolean;
 }
 
 export interface CreateSubsidiaryInput {
@@ -1027,7 +1028,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           void loadBridgeSnapshot(true);
         }
 
-        if (payload.summary) {
+        if (payload.summary && runtimeConfig?.isDevSession) {
           notifyToast({
             title: "Sinkronisasi Realtime Database BKI",
             description: payload.summary,

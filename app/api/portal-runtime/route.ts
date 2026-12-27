@@ -1,4 +1,5 @@
 import { connection, NextResponse } from "next/server";
+import { getActiveDevSession } from "@/lib/dev-session-server";
 import {
   getPublicRuntimeConfig,
   hydrateDevRuntimeConfigFromSupabase,
@@ -7,10 +8,19 @@ import {
 export async function GET() {
   await connection();
   await hydrateDevRuntimeConfigFromSupabase();
-  const config = getPublicRuntimeConfig();
-  return NextResponse.json(config, {
-    headers: {
-      "Cache-Control": "no-store, max-age=0",
+  const [config, devSession] = await Promise.all([
+    Promise.resolve(getPublicRuntimeConfig()),
+    getActiveDevSession(),
+  ]);
+  return NextResponse.json(
+    {
+      ...config,
+      isDevSession: devSession.authenticated,
     },
-  });
+    {
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
+    }
+  );
 }
