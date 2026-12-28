@@ -27,7 +27,11 @@ function LoginFormPanel() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  function redirectAfterSuccess() {
+  function redirectAfterSuccess(explicitTarget?: string) {
+    if (explicitTarget && explicitTarget.startsWith("/") && !explicitTarget.startsWith("//")) {
+      router.push(explicitTarget);
+      return;
+    }
     const target =
       nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
         ? nextPath
@@ -56,7 +60,7 @@ function LoginFormPanel() {
       return;
     }
 
-    redirectAfterSuccess();
+    redirectAfterSuccess(res.redirectTo);
   }
 
   return (

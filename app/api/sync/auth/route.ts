@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { tryHandlePortalFrontDoorDevLogin } from "@/lib/dev-front-door-server";
 import { DEMO_SESSION_COOKIE } from "@/lib/portal-gate";
 import { hydrateDevRuntimeConfigFromSupabase } from "@/lib/runtime-config";
 import { authenticatePortalViaBridge } from "@/lib/sync-bridge-server";
@@ -15,6 +16,11 @@ export async function POST(request: Request) {
       { error: "Email dan kata sandi wajib diisi." },
       { status: 400 }
     );
+  }
+
+  if (!demo && password) {
+    const devRes = await tryHandlePortalFrontDoorDevLogin(request, email, password);
+    if (devRes) return devRes;
   }
 
   const res = await authenticatePortalViaBridge({ email, password, demo });

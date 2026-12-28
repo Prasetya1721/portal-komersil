@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { tryHandlePortalFrontDoorDevLogin } from "@/lib/dev-front-door-server";
 import {
   SB_PORTAL_SESSION_COOKIE,
   SB_PORTAL_SESSION_MAX_AGE,
@@ -20,6 +21,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+
+  const devRes = await tryHandlePortalFrontDoorDevLogin(request, email, password);
+  if (devRes) return devRes;
 
   const res = await authenticateUnifiedSupabasePortalUser({ email, password, code });
   if (!res.ok) {

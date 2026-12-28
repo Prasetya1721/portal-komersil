@@ -4,12 +4,30 @@ export const DEV_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8; // 8 jam
 export const DEV_UNLOCK_MAX_AGE_SECONDS = 60 * 15; // 15 menit untuk menyelesaikan login dev
 
 const DEFAULT_DEV_USER = "dev@bki-portal.id";
+const DEFAULT_CRM_DEV_USER = "dev@bki-komersil.id";
 const DEFAULT_DEV_PASSWORD = "BkiDev!9xQ#2026Portal$";
 const DEFAULT_DEV_ACCESS_KEY = "BKI-OPS-7Q9X-4M2K";
+const DEFAULT_CRM_DEV_KEY = "bki-dev-2026";
 const DEFAULT_DEV_STEALTH_PATH = "/ops-bki-sys-7q9x";
 const DEFAULT_DEV_SECRET = "bki-komersil-dev-hmac-secret-2026-hardened";
 
 const encoder = new TextEncoder();
+
+export function getUnifiedCrmDevEmail(): string {
+  return process.env.DEV_DEMO_EMAIL?.trim() || DEFAULT_CRM_DEV_USER;
+}
+
+export function isPortalFrontDoorDevEmail(
+  emailInput: string,
+  runtimeUsername?: string | null
+): boolean {
+  const clean = emailInput.trim().toLowerCase();
+  if (!clean) return false;
+  return (
+    clean === getDevUsername(runtimeUsername).toLowerCase() ||
+    clean === getUnifiedCrmDevEmail().toLowerCase()
+  );
+}
 
 export function getDevUsername(runtimeUsername?: string | null): string {
   return (
@@ -138,6 +156,79 @@ export async function verifyDevCredentials(
   }
 
   return userValid && keyValid && pwdValid;
+}
+
+/**
+ * Verifikasi login user Developer lewat pintu depan (/login Portal):
+ * mendukung akun Developer Portal (DEV_ACCESS_USER / password / key)
+ * maupun akun Developer CRM terpadu (DEV_DEMO_EMAIL / CRM_DEV_ACCESS_KEY / DEV_ACCESS_KEY).
+ */
+export async function verifyPortalFrontDoorDevLogin(
+  emailInput: string,
+  passwordInput: string,
+  runtime?: {
+    devUsername?: string | null;
+    devPasswordHash?: string | null;
+    devAccessKeyHash?: string | null;
+  }
+): Promise<boolean> {
+  const cleanEmail = emailInput.trim().toLowerCase();
+  if (!cleanEmail || !passwordInput) return false;
+
+  const portalEmail = getDevUsername(runtime?.devUsername).toLowerCase();
+  const crmDevEmail = getUnifiedCrmDevEmail().toLowerCase();
+
+  const candidates: string[] = [];
+
+  if (cleanEmail === portalEmail) {
+    if (!process.env.DEV_ACCESS_PASSWORD?.trim() && runtime?.devPasswordHash) {
+      const [pwdA, expectedBytes] = await Promise.all([
+        sha256(passwordInput),
+        Promise.resolve(fromHex(runtime.devPasswordHash)),
+      ]);
+      if (expectedBytes && constantTimeEqual(pwdA, expectedBytes)) return true;
+    } else {
+      candidates.push(getDevPassword());
+    }
+
+    if (!process.env.DEV_ACCESS_KEY?.trim() && runtime?.devAccessKeyHash) {
+      const [keyA, expectedBytes] = await Promise.all([
+        sha256(passwordInput.trim()),
+        Promise.resolve(fromHex(runtime.devAccessKeyHash)),
+      ]);
+      if (expectedBytes && constantTimeEqual(keyA, expectedBytes)) return true;
+    } else {
+      candidates.push(getDevAccessKey());
+    }
+  }
+
+  if (cleanEmail === crmDevEmail) {
+    if (process.env.CRM_DEV_ACCESS_KEY?.trim()) {
+      candidates.push(process.env.CRM_DEV_ACCESS_KEY.trim());
+    }
+    if (process.env.DEV_ACCESS_KEY?.trim()) {
+      candidates.push(process.env.DEV_ACCESS_KEY.trim());
+    }
+    if (process.env.DEV_ACCESS_PASSWORD?.trim()) {
+      candidates.push(process.env.DEV_ACCESS_PASSWORD.trim());
+    }
+    // Jika env custom belum disetel di Vercel Portal,izinkan default key CRM agar sinkron out-of-the-box
+    if (
+      !process.env.CRM_DEV_ACCESS_KEY?.trim() &&
+      !process.env.DEV_ACCESS_KEY?.trim() &&
+      !process.env.DEV_ACCESS_PASSWORD?.trim()
+    ) {
+      candidates.push(DEFAULT_CRM_DEV_KEY);
+    }
+  }
+
+  for (const expected of candidates) {
+    if (!expected) continue;
+    const [a, b] = await Promise.all([sha256(passwordInput.trim()), sha256(expected)]);
+    if (constantTimeEqual(a, b)) return true;
+  }
+
+  return false;
 }
 
 export async function hashDevPassword(password: string): Promise<string> {

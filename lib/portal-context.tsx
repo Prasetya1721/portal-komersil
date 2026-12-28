@@ -136,6 +136,7 @@ export interface LoginResult {
   ok: boolean;
   mfaRequired?: boolean;
   pendingUser?: PortalUser;
+  redirectTo?: string;
   error?: string;
 }
 
@@ -1588,10 +1589,22 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         if (unifiedRes) {
           const unifiedJson = (await unifiedRes.json().catch(() => null)) as {
             ok?: boolean;
+            isDeveloper?: boolean;
+            redirectTo?: string;
             mfaRequired?: boolean;
             user?: PortalUser;
             error?: string;
           } | null;
+
+          if (unifiedRes.ok && unifiedJson?.ok && unifiedJson.isDeveloper) {
+            delete lockMap[email];
+            try {
+              localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+            } catch {
+              // ignore
+            }
+            return { ok: true, redirectTo: unifiedJson.redirectTo || "/dev" };
+          }
 
           if (unifiedRes.ok && unifiedJson?.ok && unifiedJson.user) {
             delete lockMap[email];
@@ -1657,11 +1670,23 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
         const authJson = (await authRes.json().catch(() => null)) as {
           ok?: boolean;
+          isDeveloper?: boolean;
+          redirectTo?: string;
           mfaRequired?: boolean;
           user?: PortalUser;
           company?: Company;
           error?: string;
         } | null;
+
+        if (authRes.ok && authJson?.ok && authJson.isDeveloper) {
+          delete lockMap[email];
+          try {
+            localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+          } catch {
+            // ignore
+          }
+          return { ok: true, redirectTo: authJson.redirectTo || "/dev" };
+        }
 
         if (authRes.ok && authJson?.ok && authJson.user) {
           delete lockMap[email];
@@ -1701,6 +1726,34 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           ok: false,
           error: recordFailure(errMsg || undefined),
         };
+      }
+
+      if (!isDemoSwitch && passwordInput) {
+        const localDevRes = await fetch("/api/supabase-portal/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: passwordInput }),
+        }).catch(() => null);
+        if (localDevRes) {
+          const localDevJson = (await localDevRes.json().catch(() => null)) as {
+            ok?: boolean;
+            isDeveloper?: boolean;
+            redirectTo?: string;
+            error?: string;
+          } | null;
+          if (localDevRes.ok && localDevJson?.ok && localDevJson.isDeveloper) {
+            delete lockMap[email];
+            try {
+              localStorage.setItem(STORAGE_LOCKOUT_KEY, JSON.stringify(lockMap));
+            } catch {
+              // ignore
+            }
+            return { ok: true, redirectTo: localDevJson.redirectTo || "/dev" };
+          }
+          if (localDevRes.status === 401 && localDevJson?.isDeveloper !== undefined) {
+            return { ok: false, error: recordFailure(localDevJson?.error) };
+          }
+        }
       }
 
       const snapshot = db ?? buildInitialSeedSnapshot(todayWib);
