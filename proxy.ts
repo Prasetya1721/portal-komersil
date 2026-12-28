@@ -205,15 +205,23 @@ export async function proxy(request: NextRequest) {
   const isPublic = PUBLIC_AUTH_PATHS.some((p) => pathname.startsWith(p));
   const { url, anonKey, hasValid, effectiveSource } = getEffectiveSupabaseCredentials();
 
-  // 2. Mode Bridge / Lokal (session via cookie portal customer)
+  // 2. Mode Bridge / Lokal (session via cookie portal customer atau sesi developer aktif)
   if (effectiveSource !== "supabase" || !hasValid) {
-    const hasPortalSession = Boolean(request.cookies.get(DEMO_SESSION_COOKIE)?.value);
+    const hasPortalSession = Boolean(request.cookies.get(DEMO_SESSION_COOKIE)?.value || hasDevSession);
     if (pathname === "/") {
       return applySecurityHeaders(
         NextResponse.redirect(
           new URL(hasPortalSession ? "/dashboard" : "/login", request.url)
         )
       );
+    }
+    if (!hasPortalSession && !isPublic && !pathname.startsWith("/api/")) {
+      const loginUrl = new URL("/login", request.url);
+      loginUrl.searchParams.set("next", pathname);
+      return applySecurityHeaders(NextResponse.redirect(loginUrl));
+    }
+    if (hasPortalSession && pathname === "/login") {
+      return applySecurityHeaders(NextResponse.redirect(new URL("/dashboard", request.url)));
     }
     return applySecurityHeaders(NextResponse.next());
   }
@@ -241,7 +249,7 @@ export async function proxy(request: NextRequest) {
 
   const sbPortalCookie = request.cookies.get(SB_PORTAL_SESSION_COOKIE)?.value;
   const sbPortalVerified = await verifyUnifiedPortalToken(sbPortalCookie);
-  const isAuthenticated = Boolean(user || sbPortalVerified.valid);
+  const isAuthenticated = Boolean(user || sbPortalVerified.valid || hasDevSession);
 
   if (!isAuthenticated && !isPublic && !pathname.startsWith("/api/")) {
     const loginUrl = new URL("/login", request.url);

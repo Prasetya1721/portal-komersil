@@ -163,6 +163,71 @@ export interface ClientRuntimeConfig {
   idleTimeoutMinutes: number;
   updatedAt: string | null;
   isDevSession?: boolean;
+  devUsername?: string | null;
+}
+
+const DEV_VIEWER_USER_ID = "dev-portal-viewer";
+
+function withDevViewerFallback(
+  snap: LocalDatabaseSnapshot,
+  devEmail?: string | null
+): LocalDatabaseSnapshot {
+  const nowIso = new Date().toISOString();
+  const hasCompanies = snap.companies.length > 0;
+  const companies = hasCompanies
+    ? snap.companies
+    : [
+        {
+          id: "dev-bki-preview",
+          parent_company_id: null,
+          code: "BKI-DEV",
+          name: "BKI Komersil (Mode Developer)",
+          npwp: null,
+          address: "Pontianak",
+          city: "Pontianak",
+          province: "Kalimantan Barat",
+          industry: "Inspeksi & Sertifikasi",
+          pic_name: "Developer BKI",
+          pic_title: "Developer",
+          pic_email: (devEmail || "dev@bki-portal.id").toLowerCase(),
+          pic_whatsapp: null,
+          backup_pic_name: null,
+          backup_pic_email: null,
+          backup_pic_whatsapp: null,
+          extra_reminder_emails: [],
+          reminder_channels: ["EMAIL", "INAPP"] as ReminderChannel[],
+          account_officer_id: null,
+          account_officer: null,
+          status: "aktif" as const,
+          updated_at: nowIso,
+          version: 1,
+        },
+      ];
+  const primaryCompany = companies.find((c) => !c.parent_company_id) ?? companies[0];
+  const hasDevViewer = snap.users.some((u) => u.id === DEV_VIEWER_USER_ID);
+  const users = hasDevViewer
+    ? snap.users
+    : [
+        {
+          id: DEV_VIEWER_USER_ID,
+          company_id: primaryCompany.id,
+          parent_company_id: null,
+          access_scope: "induk_dan_anak" as const,
+          controlled_by_parent: false,
+          full_name: "Developer BKI",
+          email: (devEmail || "dev@bki-portal.id").toLowerCase(),
+          phone: null,
+          role: "company_admin" as const,
+          status: "aktif" as const,
+          last_login_at: nowIso,
+          mfa_enabled: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+          version: 1,
+        },
+        ...snap.users,
+      ];
+  return { ...snap, companies, users };
 }
 
 export interface CreateSubsidiaryInput {
@@ -378,6 +443,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const pendingSupabaseReloadRef = useRef(false);
   const pendingBridgeReloadRef = useRef(false);
   const pendingSupabasePwdRef = useRef<{ email: string; password: string } | null>(null);
+  const devSessionRef = useRef<{ active: boolean; username: string | null }>({
+    active: false,
+    username: null,
+  });
   const activeFormsRef = useRef<number>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const uploadedBlobUrlsRef = useRef<Record<string, string>>({});
@@ -497,8 +566,16 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       rawStoredUid && rawStoredUid !== "NONE"
         ? loadedDb.users.find((u) => u.id === rawStoredUid && u.status === "aktif")
         : undefined;
-    const nextUid = matchedStoredUser ? matchedStoredUser.id : null;
-    if (!nextUid && rawStoredUid && rawStoredUid !== "NONE") {
+    const isDevActive = devSessionRef.current.active;
+    const finalDb = isDevActive
+      ? withDevViewerFallback(loadedDb, devSessionRef.current.username)
+      : loadedDb;
+    const nextUid = matchedStoredUser
+      ? matchedStoredUser.id
+      : isDevActive
+        ? DEV_VIEWER_USER_ID
+        : null;
+    if (!matchedStoredUser && rawStoredUid && rawStoredUid !== "NONE") {
       try {
         localStorage.removeItem(STORAGE_USER_KEY);
       } catch {
@@ -506,7 +583,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    setDb(loadedDb);
+    setDb(finalDb);
     setActiveUserId(nextUid);
     setConnectionState(navigator.onLine ? "live" : "offline");
 
@@ -623,10 +700,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     const historyRes =
       orderIds.length > 0
         ? await supabase
-            .from("order_status_history")
-            .select("*")
-            .in("order_id", orderIds)
-            .eq("visible_in_portal", true)
+          .from("order_status_history")
+          .select("*")
+          .in("order_id", orderIds)
+          .eq("visible_in_portal", true)
         : { data: [] };
 
     const mappedCompany: Company[] = rawCompanies.map((rawCompany) => ({
@@ -726,7 +803,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       };
       if (!json.ok || !json.snapshot) return false;
 
-      const snap = json.snapshot;
+      const snap = devSessionRef.current.active
+        ? withDevViewerFallback(json.snapshot, devSessionRef.current.username)
+        : json.snapshot;
       setDb((prev) => {
         if (!prev) {
           return {
@@ -770,10 +849,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const storedUid = localStorage.getItem(STORAGE_USER_KEY);
       const nextUid =
         storedUid &&
-        storedUid !== "NONE" &&
-        snap.users.some((u) => u.id === storedUid && u.status === "aktif")
+          storedUid !== "NONE" &&
+          snap.users.some((u) => u.id === storedUid && u.status === "aktif")
           ? storedUid
-          : null;
+          : devSessionRef.current.active
+            ? DEV_VIEWER_USER_ID
+            : null;
       setActiveUserId(nextUid);
       setConnectionState(navigator.onLine ? "live" : "offline");
       return true;
@@ -789,6 +870,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch("/api/portal-runtime", { cache: "no-store" });
       if (res.ok) {
         const cfg = (await res.json()) as ClientRuntimeConfig;
+        devSessionRef.current = {
+          active: Boolean(cfg.isDevSession),
+          username: cfg.devUsername ?? null,
+        };
         setRuntimeConfig(cfg);
         if (cfg.effectiveSource === "supabase" && cfg.supabaseUrl && cfg.supabaseAnonKey) {
           setRuntimeSupabaseConfig({ url: cfg.supabaseUrl, anonKey: cfg.supabaseAnonKey });
@@ -835,6 +920,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       if (cancelled) return;
       if (loadedRuntime) {
+        devSessionRef.current = {
+          active: Boolean(loadedRuntime.isDevSession),
+          username: loadedRuntime.devUsername ?? null,
+        };
         setRuntimeConfig(loadedRuntime);
         if (
           loadedRuntime.effectiveSource === "supabase" &&
@@ -1244,6 +1333,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         await supabase?.auth.signOut();
         await fetch("/api/supabase-portal/auth", { method: "DELETE" }).catch(() => undefined);
       }
+      if (runtimeConfig?.isDevSession || devSessionRef.current.active) {
+        await fetch("/api/dev/auth", { method: "DELETE" }).catch(() => undefined);
+        devSessionRef.current = { active: false, username: null };
+        setRuntimeConfig((prev) =>
+          prev ? { ...prev, isDevSession: false, devUsername: null } : prev
+        );
+      }
       await fetch("/api/demo-session", { method: "DELETE" }).catch(() => undefined);
       try {
         localStorage.setItem(STORAGE_USER_KEY, "NONE");
@@ -1254,7 +1350,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setSelectedCompanyId("ALL");
       router.push(expired ? "/login?expired=1" : "/login");
     },
-    [currentUser, isBridgeMode, isSupabaseMode, router, sendPresenceUpdate]
+    [currentUser, isBridgeMode, isSupabaseMode, router, runtimeConfig?.isDevSession, sendPresenceUpdate]
   );
 
   // Penguncian otomatis sesi setelah idle timeout (bawaan 30 menit, dapat diatur dev)
@@ -1312,9 +1408,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   );
 
   const accessibleCompanies = useMemo(() => {
+    if (!db) return [];
+    if (currentUser?.id === DEV_VIEWER_USER_ID) {
+      return db.companies;
+    }
     if (!company) return [];
     return [company, ...subsidiaries];
-  }, [company, subsidiaries]);
+  }, [company, currentUser?.id, db, subsidiaries]);
 
   const accessibleIdSet = useMemo(
     () => new Set(accessibleCompanies.map((c) => c.id)),
@@ -1470,10 +1570,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         const hasUser = prev.users.some((u) => u.id === matchedUser.id);
         const nextUsers = hasUser
           ? prev.users.map((u) =>
-              u.id === matchedUser.id
-                ? { ...matchedUser, last_login_at: loginIso }
-                : u
-            )
+            u.id === matchedUser.id
+              ? { ...matchedUser, last_login_at: loginIso }
+              : u
+          )
           : [{ ...matchedUser, last_login_at: loginIso }, ...prev.users];
 
         return {
@@ -1590,6 +1690,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const unifiedJson = (await unifiedRes.json().catch(() => null)) as {
             ok?: boolean;
             isDeveloper?: boolean;
+            devEmail?: string;
             redirectTo?: string;
             mfaRequired?: boolean;
             user?: PortalUser;
@@ -1603,7 +1704,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             } catch {
               // ignore
             }
-            return { ok: true, redirectTo: unifiedJson.redirectTo || "/dev" };
+            devSessionRef.current = {
+              active: true,
+              username: unifiedJson.devEmail || email,
+            };
+            await reloadRuntimeConfig();
+            setSelectedCompanyId("ALL");
+            return { ok: true, redirectTo: unifiedJson.redirectTo || "/dashboard" };
           }
 
           if (unifiedRes.ok && unifiedJson?.ok && unifiedJson.user) {
@@ -1671,6 +1778,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         const authJson = (await authRes.json().catch(() => null)) as {
           ok?: boolean;
           isDeveloper?: boolean;
+          devEmail?: string;
           redirectTo?: string;
           mfaRequired?: boolean;
           user?: PortalUser;
@@ -1685,7 +1793,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           } catch {
             // ignore
           }
-          return { ok: true, redirectTo: authJson.redirectTo || "/dev" };
+          devSessionRef.current = {
+            active: true,
+            username: authJson.devEmail || authJson.user?.email || email,
+          };
+          await reloadRuntimeConfig();
+          setSelectedCompanyId("ALL");
+          return { ok: true, redirectTo: authJson.redirectTo || "/dashboard" };
         }
 
         if (authRes.ok && authJson?.ok && authJson.user) {
@@ -1738,6 +1852,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const localDevJson = (await localDevRes.json().catch(() => null)) as {
             ok?: boolean;
             isDeveloper?: boolean;
+            devEmail?: string;
             redirectTo?: string;
             error?: string;
           } | null;
@@ -1748,7 +1863,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             } catch {
               // ignore
             }
-            return { ok: true, redirectTo: localDevJson.redirectTo || "/dev" };
+            devSessionRef.current = {
+              active: true,
+              username: localDevJson.devEmail || email,
+            };
+            await reloadRuntimeConfig();
+            setSelectedCompanyId("ALL");
+            return { ok: true, redirectTo: localDevJson.redirectTo || "/dashboard" };
           }
           if (localDevRes.status === 401 && localDevJson?.isDeveloper !== undefined) {
             return { ok: false, error: recordFailure(localDevJson?.error) };
@@ -1800,6 +1921,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       isSupabaseMode,
       loadBridgeSnapshot,
       loadSupabaseSnapshot,
+      reloadRuntimeConfig,
       todayWib,
     ]
   );
@@ -1919,27 +2041,27 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       persistSnapshot((prev) => {
         const nextUsers = existingUser
           ? prev.users.map((u) =>
-              u.id === existingUser.id
-                ? { ...u, status: "aktif" as const, last_login_at: nowIso, updated_at: nowIso }
-                : u
-            )
+            u.id === existingUser.id
+              ? { ...u, status: "aktif" as const, last_login_at: nowIso, updated_at: nowIso }
+              : u
+          )
           : [
-              ...prev.users,
-              {
-                id: userId,
-                company_id: inv.company_id,
-                full_name: inv.full_name,
-                email: inv.email,
-                phone: null,
-                role: inv.role,
-                status: "aktif" as const,
-                last_login_at: nowIso,
-                mfa_enabled: false,
-                created_at: nowIso,
-                updated_at: nowIso,
-                version: 1,
-              },
-            ];
+            ...prev.users,
+            {
+              id: userId,
+              company_id: inv.company_id,
+              full_name: inv.full_name,
+              email: inv.email,
+              phone: null,
+              role: inv.role,
+              status: "aktif" as const,
+              last_login_at: nowIso,
+              mfa_enabled: false,
+              created_at: nowIso,
+              updated_at: nowIso,
+              version: 1,
+            },
+          ];
 
         return {
           ...prev,
@@ -2308,17 +2430,17 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           companies: prev.companies.map((c) =>
             c.id === currentUser.company_id
               ? {
-                  ...c,
-                  pic_name: payload.pic_name.trim(),
-                  pic_title: payload.pic_title.trim(),
-                  pic_email: payload.pic_email.trim(),
-                  pic_whatsapp: payload.pic_whatsapp.trim(),
-                  backup_pic_name: payload.backup_pic_name.trim() || null,
-                  backup_pic_email: payload.backup_pic_email.trim() || null,
-                  backup_pic_whatsapp: payload.backup_pic_whatsapp.trim() || null,
-                  updated_at: nowIso,
-                  version: c.version + 1,
-                }
+                ...c,
+                pic_name: payload.pic_name.trim(),
+                pic_title: payload.pic_title.trim(),
+                pic_email: payload.pic_email.trim(),
+                pic_whatsapp: payload.pic_whatsapp.trim(),
+                backup_pic_name: payload.backup_pic_name.trim() || null,
+                backup_pic_email: payload.backup_pic_email.trim() || null,
+                backup_pic_whatsapp: payload.backup_pic_whatsapp.trim() || null,
+                updated_at: nowIso,
+                version: c.version + 1,
+              }
               : c
           ),
         }),
@@ -2408,12 +2530,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         companies: prev.companies.map((c) =>
           c.id === currentUser.company_id
             ? {
-                ...c,
-                reminder_channels: mergedChannels,
-                extra_reminder_emails: cleanEmails,
-                updated_at: new Date().toISOString(),
-                version: c.version + 1,
-              }
+              ...c,
+              reminder_channels: mergedChannels,
+              extra_reminder_emails: cleanEmails,
+              updated_at: new Date().toISOString(),
+              version: c.version + 1,
+            }
             : c
         ),
       }));
@@ -2614,47 +2736,47 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const nextSeq = (db?.submissions.length ?? 0) + 125;
       const saved: Submission = existing
         ? {
-            ...existing,
-            certificate_type_id: input.certificate_type_id,
-            type: input.type,
-            renewal_of_certificate_id:
-              input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
-            object_description: input.object_description,
-            location: input.location,
-            preferred_date: input.preferred_date || null,
-            field_contact_name: input.field_contact_name,
-            field_contact_phone: input.field_contact_phone,
-            po_number: poNumberClean,
-            po_date: poDateClean,
-            form_data: mergedFormData,
-            updated_at: nowIso,
-            version: existing.version + 1,
-          }
+          ...existing,
+          certificate_type_id: input.certificate_type_id,
+          type: input.type,
+          renewal_of_certificate_id:
+            input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+          object_description: input.object_description,
+          location: input.location,
+          preferred_date: input.preferred_date || null,
+          field_contact_name: input.field_contact_name,
+          field_contact_phone: input.field_contact_phone,
+          po_number: poNumberClean,
+          po_date: poDateClean,
+          form_data: mergedFormData,
+          updated_at: nowIso,
+          version: existing.version + 1,
+        }
         : {
-            id: makeId("sub"),
-            number: `SUB-${year}-${String(nextSeq).padStart(6, "0")}`,
-            company_id: targetCompanyId,
-            certificate_type_id: input.certificate_type_id,
-            type: input.type,
-            renewal_of_certificate_id:
-              input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
-            status: "DRAF",
-            object_description: input.object_description,
-            location: input.location,
-            preferred_date: input.preferred_date || null,
-            field_contact_name: input.field_contact_name,
-            field_contact_phone: input.field_contact_phone,
-            po_number: poNumberClean,
-            po_date: poDateClean,
-            form_data: mergedFormData,
-            review_note: null,
-            submitted_at: null,
-            submitted_by: null,
-            reviewed_at: null,
-            created_at: nowIso,
-            updated_at: nowIso,
-            version: 1,
-          };
+          id: makeId("sub"),
+          number: `SUB-${year}-${String(nextSeq).padStart(6, "0")}`,
+          company_id: targetCompanyId,
+          certificate_type_id: input.certificate_type_id,
+          type: input.type,
+          renewal_of_certificate_id:
+            input.type === "PERPANJANGAN" ? input.renewal_of_certificate_id : null,
+          status: "DRAF",
+          object_description: input.object_description,
+          location: input.location,
+          preferred_date: input.preferred_date || null,
+          field_contact_name: input.field_contact_name,
+          field_contact_phone: input.field_contact_phone,
+          po_number: poNumberClean,
+          po_date: poDateClean,
+          form_data: mergedFormData,
+          review_note: null,
+          submitted_at: null,
+          submitted_by: null,
+          reviewed_at: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+          version: 1,
+        };
 
       persistSnapshot((prev) => ({
         ...prev,
@@ -2909,15 +3031,15 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         (prev) => {
           const nextCerts = sub.renewal_of_certificate_id
             ? prev.certificates.map((c) =>
-                c.id === sub.renewal_of_certificate_id
-                  ? {
-                      ...c,
-                      renewal_in_progress: true,
-                      status: "DALAM_PERPANJANGAN" as CertStatus,
-                      updated_at: nowIso,
-                    }
-                  : c
-              )
+              c.id === sub.renewal_of_certificate_id
+                ? {
+                  ...c,
+                  renewal_in_progress: true,
+                  status: "DALAM_PERPANJANGAN" as CertStatus,
+                  updated_at: nowIso,
+                }
+                : c
+            )
             : prev.certificates;
 
           const subCompany = prev.companies.find((c) => c.id === sub.company_id);
@@ -2949,16 +3071,16 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             submissions: prev.submissions.map((s) =>
               s.id === submissionId
                 ? {
-                    ...s,
-                    status: "DIKIRIM",
-                    po_number: poNumberClean,
-                    po_date: poDateClean,
-                    form_data: syncedFormData,
-                    submitted_at: nowIso,
-                    submitted_by: currentUser.id,
-                    updated_at: nowIso,
-                    version: s.version + 1,
-                  }
+                  ...s,
+                  status: "DIKIRIM",
+                  po_number: poNumberClean,
+                  po_date: poDateClean,
+                  form_data: syncedFormData,
+                  submitted_at: nowIso,
+                  submitted_by: currentUser.id,
+                  updated_at: nowIso,
+                  version: s.version + 1,
+                }
                 : s
             ),
             notifications: [...newNotifs, ...prev.notifications],
@@ -3121,27 +3243,27 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           const nextDocs =
             file && filePath
               ? [
-                  {
-                    id: docId,
-                    company_id: targetOrder.company_id,
-                    certificate_id: targetOrder.resulting_certificate_id,
-                    submission_id: targetOrder.submission_id,
-                    order_id: targetOrder.id,
-                    document_key: "dokumen_po",
-                    category: "PO" as const,
-                    file_path: filePath,
-                    file_name: file.name,
-                    mime: file.type,
-                    size_bytes: file.size,
-                    version_no: 1,
-                    visible_in_portal: true,
-                    uploaded_side: "PORTAL" as const,
-                    created_at: nowIso,
-                  },
-                  ...prev.documents.filter(
-                    (d) => !(d.order_id === targetOrder.id && d.document_key === "dokumen_po")
-                  ),
-                ]
+                {
+                  id: docId,
+                  company_id: targetOrder.company_id,
+                  certificate_id: targetOrder.resulting_certificate_id,
+                  submission_id: targetOrder.submission_id,
+                  order_id: targetOrder.id,
+                  document_key: "dokumen_po",
+                  category: "PO" as const,
+                  file_path: filePath,
+                  file_name: file.name,
+                  mime: file.type,
+                  size_bytes: file.size,
+                  version_no: 1,
+                  visible_in_portal: true,
+                  uploaded_side: "PORTAL" as const,
+                  created_at: nowIso,
+                },
+                ...prev.documents.filter(
+                  (d) => !(d.order_id === targetOrder.id && d.document_key === "dokumen_po")
+                ),
+              ]
               : prev.documents;
 
           const resolvedPoDocId = file ? docId : targetOrder.po_document_id ?? null;
@@ -3175,32 +3297,32 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             orders: prev.orders.map((o) =>
               o.id === targetOrder.id
                 ? {
-                    ...o,
-                    po_number: cleanPoNumber,
-                    po_date: cleanPoDate,
-                    po_amount: poAmountClean,
-                    po_notes: poNotesClean,
-                    po_status: "PO_DIKIRIM" as PoStatus,
-                    po_document_id: resolvedPoDocId,
-                    updated_at: nowIso,
-                    version: o.version + 1,
-                  }
+                  ...o,
+                  po_number: cleanPoNumber,
+                  po_date: cleanPoDate,
+                  po_amount: poAmountClean,
+                  po_notes: poNotesClean,
+                  po_status: "PO_DIKIRIM" as PoStatus,
+                  po_document_id: resolvedPoDocId,
+                  updated_at: nowIso,
+                  version: o.version + 1,
+                }
                 : o
             ),
             submissions: prev.submissions.map((s) =>
               s.id === targetOrder.submission_id
                 ? {
-                    ...s,
-                    po_number: cleanPoNumber,
-                    po_date: cleanPoDate,
-                    form_data: {
-                      ...(s.form_data ?? {}),
-                      nomor_po: cleanPoNumber,
-                      tanggal_po: cleanPoDate,
-                    },
-                    updated_at: nowIso,
-                    version: s.version + 1,
-                  }
+                  ...s,
+                  po_number: cleanPoNumber,
+                  po_date: cleanPoDate,
+                  form_data: {
+                    ...(s.form_data ?? {}),
+                    nomor_po: cleanPoNumber,
+                    tanggal_po: cleanPoDate,
+                  },
+                  updated_at: nowIso,
+                  version: s.version + 1,
+                }
                 : s
             ),
             orderHistory: [
@@ -3266,10 +3388,10 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         reminders:
           target?.entity === "certificates" && target.entity_id
             ? prev.reminders.map((r) =>
-                r.certificate_id === target.entity_id && !r.read_at
-                  ? { ...r, read_at: effectiveReadAt }
-                  : r
-              )
+              r.certificate_id === target.entity_id && !r.read_at
+                ? { ...r, read_at: effectiveReadAt }
+                : r
+            )
             : prev.reminders,
       }));
 
@@ -3400,13 +3522,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             certificates: prev.certificates.map((c) =>
               c.id === target.id
                 ? {
-                    ...c,
-                    valid_until: newValidUntil,
-                    renewal_in_progress: false,
-                    status: nextStatus,
-                    updated_at: nowIso,
-                    version: c.version + 1,
-                  }
+                  ...c,
+                  valid_until: newValidUntil,
+                  renewal_in_progress: false,
+                  status: nextStatus,
+                  updated_at: nowIso,
+                  version: c.version + 1,
+                }
                 : c
             ),
             notifications: [...newNotifs, ...prev.notifications],
@@ -3569,13 +3691,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
               nextCerts = nextCerts.map((c) =>
                 c.id === sub.renewal_of_certificate_id
                   ? {
-                      ...c,
-                      superseded_by_id: newCertId,
-                      renewal_in_progress: false,
-                      status: "DIPERPANJANG" as CertStatus,
-                      updated_at: nowIso,
-                      version: c.version + 1,
-                    }
+                    ...c,
+                    superseded_by_id: newCertId,
+                    renewal_in_progress: false,
+                    status: "DIPERPANJANG" as CertStatus,
+                    updated_at: nowIso,
+                    version: c.version + 1,
+                  }
                   : c
               );
             }
@@ -3639,21 +3761,21 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
             orders: prev.orders.map((o) =>
               o.id === targetOrder.id
                 ? {
-                    ...o,
-                    status: nextStatus,
-                    po_status:
-                      nextStatus !== "DITERIMA" ? ("PO_TERVERIFIKASI" as PoStatus) : o.po_status,
-                    po_number:
-                      o.po_number ??
-                      (nextStatus !== "DITERIMA"
-                        ? `PO/BKI/${todayWib.slice(0, 4)}/${o.id.slice(-4).toUpperCase()}`
-                        : null),
-                    po_date: o.po_date ?? (nextStatus !== "DITERIMA" ? todayWib : null),
-                    resulting_certificate_id: resultingCertId,
-                    completed_at: nextStatus === "SELESAI" ? nowIso : o.completed_at,
-                    updated_at: nowIso,
-                    version: o.version + 1,
-                  }
+                  ...o,
+                  status: nextStatus,
+                  po_status:
+                    nextStatus !== "DITERIMA" ? ("PO_TERVERIFIKASI" as PoStatus) : o.po_status,
+                  po_number:
+                    o.po_number ??
+                    (nextStatus !== "DITERIMA"
+                      ? `PO/BKI/${todayWib.slice(0, 4)}/${o.id.slice(-4).toUpperCase()}`
+                      : null),
+                  po_date: o.po_date ?? (nextStatus !== "DITERIMA" ? todayWib : null),
+                  resulting_certificate_id: resultingCertId,
+                  completed_at: nextStatus === "SELESAI" ? nowIso : o.completed_at,
+                  updated_at: nowIso,
+                  version: o.version + 1,
+                }
                 : o
             ),
             orderHistory: [

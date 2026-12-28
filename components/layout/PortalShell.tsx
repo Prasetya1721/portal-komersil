@@ -50,6 +50,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const {
     ready,
+    runtimeConfig,
     announcementBanner,
     maintenanceMode,
     currentUser,
@@ -194,6 +195,16 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 </>
               )}
             </div>
+
+            {/* Akses Konsol Dev (hanya tampil bila sesi Developer terautentikasi) */}
+            {runtimeConfig?.isDevSession && (
+              <Link
+                href="/dev"
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-400/25"
+              >
+                <span>Konsol Dev</span>
+              </Link>
+            )}
 
             {/* Lonceng Notifikasi (desain.md 7.7) */}
             <div ref={notifRef} className="relative">

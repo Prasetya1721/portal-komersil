@@ -16,6 +16,7 @@ export async function GET() {
     {
       ...config,
       isDevSession: devSession.authenticated,
+      devUsername: devSession.authenticated ? (devSession.username ?? null) : null,
     },
     {
       headers: {

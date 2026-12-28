@@ -243,74 +243,64 @@ function mapPortalUserRow(
   };
 }
 
-export async function loadUnifiedSupabaseSnapshotForUser(userId: string): Promise<{
-  ok: true;
-  snapshot: LocalDatabaseSnapshot;
-  activeUserId: string;
-} | { ok: false; status: number; error: string }> {
-  const client = getUnifiedSupabaseAdminClient();
-  if (!client) {
-    return { ok: false, status: 503, error: "Supabase Service Role belum dikonfigurasi." };
-  }
+async function fetchAndBuildUnifiedSnapshot(params: {
+  client: NonNullable<ReturnType<typeof getUnifiedSupabaseAdminClient>>;
+  rawCompanies: Array<Record<string, unknown>>;
+  accessibleIds: string[];
+  notifUserId?: string;
+}): Promise<LocalDatabaseSnapshot> {
+  const { client, rawCompanies, accessibleIds, notifUserId } = params;
+  const hasCompanies = accessibleIds.length > 0;
 
-  const { data: myProfile, error: profErr } = await client
-    .from("portal_users")
-    .select("*")
-    .eq("id", userId)
-    .eq("status", "aktif")
-    .maybeSingle();
+  const empty = Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null });
 
-  if (profErr || !myProfile) {
-    return { ok: false, status: 401, error: "Sesi pengguna portal tidak aktif." };
-  }
-
-  const companyId = String(myProfile.company_id);
-  const accessScope = (myProfile.access_scope as PortalAccessScope | undefined) ?? "induk_dan_anak";
-  const includeChildren = accessScope !== "perusahaan_saja";
-
-  const [companiesRes, typesRes, notifRes] = await Promise.all([
-    includeChildren
-      ? client
-          .from("companies")
-          .select("*")
-          .or(`id.eq.${companyId},parent_company_id.eq.${companyId}`)
-          .is("deleted_at", null)
-      : client.from("companies").select("*").eq("id", companyId).is("deleted_at", null),
-    client.from("certificate_types").select("*").eq("is_active", true),
-    client
-      .from("notifications")
-      .select("*")
-      .eq("user_id", String(myProfile.id))
-      .order("created_at", { ascending: false })
-      .limit(100),
-  ]);
-
-  const rawCompanies = (companiesRes.data ?? []) as Array<Record<string, unknown>>;
-  const accessibleIds = Array.from(
-    new Set([companyId, ...rawCompanies.map((c) => String(c.id))])
-  );
-
-  const [usersRes, certsRes, docsRes, remRes, subsRes, ordersRes] = await Promise.all([
-    client.from("portal_users").select("*").in("company_id", accessibleIds),
-    client
-      .from("certificates")
-      .select("*")
-      .in("company_id", accessibleIds)
-      .is("deleted_at", null),
-    client
-      .from("certificate_documents")
-      .select("*")
-      .in("company_id", accessibleIds)
-      .eq("visible_in_portal", true)
-      .is("deleted_at", null),
-    client
-      .from("reminders")
-      .select("*")
-      .in("company_id", accessibleIds)
-      .eq("status", "TERKIRIM"),
-    client.from("submissions").select("*").in("company_id", accessibleIds),
-    client.from("orders").select("*").in("company_id", accessibleIds),
-  ]);
+  const [typesRes, notifRes, usersRes, certsRes, docsRes, remRes, subsRes, ordersRes] =
+    await Promise.all([
+      client.from("certificate_types").select("*").eq("is_active", true),
+      notifUserId
+        ? client
+            .from("notifications")
+            .select("*")
+            .eq("user_id", notifUserId)
+            .order("created_at", { ascending: false })
+            .limit(100)
+        : client
+            .from("notifications")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(100),
+      hasCompanies
+        ? client.from("portal_users").select("*").in("company_id", accessibleIds)
+        : empty,
+      hasCompanies
+        ? client
+            .from("certificates")
+            .select("*")
+            .in("company_id", accessibleIds)
+            .is("deleted_at", null)
+        : empty,
+      hasCompanies
+        ? client
+            .from("certificate_documents")
+            .select("*")
+            .in("company_id", accessibleIds)
+            .eq("visible_in_portal", true)
+            .is("deleted_at", null)
+        : empty,
+      hasCompanies
+        ? client
+            .from("reminders")
+            .select("*")
+            .in("company_id", accessibleIds)
+            .eq("status", "TERKIRIM")
+        : empty,
+      hasCompanies
+        ? client.from("submissions").select("*").in("company_id", accessibleIds)
+        : empty,
+      hasCompanies
+        ? client.from("orders").select("*").in("company_id", accessibleIds)
+        : empty,
+    ]);
 
   const orderRows = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
   const orderIds = orderRows.map((o) => String(o.id));
@@ -322,20 +312,22 @@ export async function loadUnifiedSupabaseSnapshotForUser(userId: string): Promis
           .in("order_id", orderIds)
           .eq("visible_in_portal", true)
       : Promise.resolve({ data: [] }),
-    client
-      .from("company_change_requests")
-      .select("*")
-      .in("company_id", accessibleIds)
-      .then(
-        (res) => (res.error ? { data: [] } : res),
-        () => ({ data: [] })
-      ),
+    hasCompanies
+      ? client
+          .from("company_change_requests")
+          .select("*")
+          .in("company_id", accessibleIds)
+          .then(
+            (res) => (res.error ? { data: [] } : res),
+            () => ({ data: [] })
+          )
+      : Promise.resolve({ data: [] }),
   ]);
 
   const mappedCompanies = rawCompanies.map(mapCompanyRow);
   const compById = new Map(rawCompanies.map((c) => [String(c.id), c]));
 
-  const snapshot: LocalDatabaseSnapshot = {
+  return {
     companies: mappedCompanies,
     users: ((usersRes.data ?? []) as Array<Record<string, unknown>>).map((u) =>
       mapPortalUserRow(u, compById.get(String(u.company_id)))
@@ -414,6 +406,134 @@ export async function loadUnifiedSupabaseSnapshotForUser(userId: string): Promis
     passwords: {},
     invitations: [],
   };
+}
+
+export async function loadUnifiedSupabaseSnapshotForUser(userId: string): Promise<{
+  ok: true;
+  snapshot: LocalDatabaseSnapshot;
+  activeUserId: string;
+} | { ok: false; status: number; error: string }> {
+  const client = getUnifiedSupabaseAdminClient();
+  if (!client) {
+    return { ok: false, status: 503, error: "Supabase Service Role belum dikonfigurasi." };
+  }
+
+  const { data: myProfile, error: profErr } = await client
+    .from("portal_users")
+    .select("*")
+    .eq("id", userId)
+    .eq("status", "aktif")
+    .maybeSingle();
+
+  if (profErr || !myProfile) {
+    return { ok: false, status: 401, error: "Sesi pengguna portal tidak aktif." };
+  }
+
+  const companyId = String(myProfile.company_id);
+  const accessScope = (myProfile.access_scope as PortalAccessScope | undefined) ?? "induk_dan_anak";
+  const includeChildren = accessScope !== "perusahaan_saja";
+
+  const companiesRes = includeChildren
+    ? await client
+        .from("companies")
+        .select("*")
+        .or(`id.eq.${companyId},parent_company_id.eq.${companyId}`)
+        .is("deleted_at", null)
+    : await client.from("companies").select("*").eq("id", companyId).is("deleted_at", null);
+
+  const rawCompanies = (companiesRes.data ?? []) as Array<Record<string, unknown>>;
+  const accessibleIds = Array.from(
+    new Set([companyId, ...rawCompanies.map((c) => String(c.id))])
+  );
+
+  const snapshot = await fetchAndBuildUnifiedSnapshot({
+    client,
+    rawCompanies,
+    accessibleIds,
+    notifUserId: String(myProfile.id),
+  });
 
   return { ok: true, snapshot, activeUserId: String(myProfile.id) };
+}
+
+export async function loadUnifiedSupabaseSnapshotForDeveloper(devEmail?: string | null): Promise<{
+  ok: true;
+  snapshot: LocalDatabaseSnapshot;
+  activeUserId: string;
+} | { ok: false; status: number; error: string }> {
+  const client = getUnifiedSupabaseAdminClient();
+  if (!client) {
+    return { ok: false, status: 503, error: "Supabase Service Role belum dikonfigurasi." };
+  }
+
+  const { data: compData } = await client
+    .from("companies")
+    .select("*")
+    .is("deleted_at", null)
+    .order("name", { ascending: true });
+
+  const rawCompanies = (compData ?? []) as Array<Record<string, unknown>>;
+  const accessibleIds = rawCompanies.map((c) => String(c.id));
+
+  const snapshot = await fetchAndBuildUnifiedSnapshot({
+    client,
+    rawCompanies,
+    accessibleIds,
+  });
+
+  const nowIso = new Date().toISOString();
+  const primaryCompany =
+    snapshot.companies.find((c) => !c.parent_company_id) ?? snapshot.companies[0];
+
+  if (!primaryCompany) {
+    snapshot.companies.push({
+      id: "dev-bki-preview",
+      parent_company_id: null,
+      code: "BKI-DEV",
+      name: "BKI Komersil (Mode Developer)",
+      npwp: null,
+      address: "Pontianak",
+      city: "Pontianak",
+      province: "Kalimantan Barat",
+      industry: "Inspeksi & Sertifikasi",
+      pic_name: "Developer BKI",
+      pic_title: "Developer",
+      pic_email: devEmail || "dev@bki-portal.id",
+      pic_whatsapp: null,
+      backup_pic_name: null,
+      backup_pic_email: null,
+      backup_pic_whatsapp: null,
+      extra_reminder_emails: [],
+      reminder_channels: ["EMAIL", "INAPP"],
+      account_officer_id: null,
+      account_officer: null,
+      status: "aktif",
+      updated_at: nowIso,
+      version: 1,
+    });
+  }
+
+  const devViewerId = "dev-portal-viewer";
+  snapshot.users = [
+    {
+      id: devViewerId,
+      company_id: primaryCompany?.id ?? "dev-bki-preview",
+      parent_company_id: null,
+      access_scope: "induk_dan_anak",
+      controlled_by_parent: false,
+      full_name: "Developer BKI",
+      email: (devEmail || "dev@bki-portal.id").toLowerCase(),
+      phone: null,
+      role: "company_admin",
+      status: "aktif",
+      last_login_at: nowIso,
+      mfa_enabled: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+      version: 1,
+    },
+    ...snapshot.users,
+  ];
+
+  return { ok: true, snapshot, activeUserId: devViewerId };
 }
